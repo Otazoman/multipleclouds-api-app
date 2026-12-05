@@ -1,8 +1,8 @@
 # FEATURE-PLAN: multicloud_api_apps の残課題
 
-- 最終更新: 2026-11-23。**再開時は §2「次回やること」から。**
-- このファイルには、今の状態・次にやること・残課題・今も有効な決定・手順・注意点だけを書く。終わった課題の経緯と構築ごとの詳しい記録は Git の履歴にある（2026-11-23 の整理の前の版: `git show 85886bc:docs/ai/FEATURE-PLAN.md`）。
-- 関連: 運用手順（人が使うもの）は `docs/operations.md`（英・日）、設計は `docs/architecture.md`・`docs/models.md`。インフラ側の設計は cdktn の `app/docs/ai/feat01_active_active_design.md`（FEAT-01）・`feat04_environments_design.md`（FEAT-04）、構築の手順は cdktn の `app/docs/operations.md`「環境を構築する」。
+- 最終更新: 2026-12-05。**再開時は §2「次にやる順番」から。**
+- このファイルには、今の状態・次にやること・残課題・今も有効な決定・手順・注意点だけを書く。終わった課題の経緯と構築ごとの詳しい記録は Git の履歴にある（この書き換えの前の版: `git show 01efcf1:docs/ai/FEATURE-PLAN.md`。2026-11-23 の整理の前の版: `git show 85886bc:docs/ai/FEATURE-PLAN.md`）。
+- 関連: 運用手順（人が使うもの）は `docs/operations.md`（英・日）、設計は `docs/architecture.md`・`docs/models.md`。インフラ側の設計（FEAT-01・FEAT-04）は cdktn の `app/docs/ai/feat01_active_active_design.md`・`app/docs/ai/feat04_environments_design.md`。削除済み。同じ cdktn の commit `c423582` で `app/docs/ai/feat03_monitoring_design.md`（監視・アラート・ログの保管の設計。レプリケーションの監視は含まない）と `app/docs/ai/vpn_refactor_plan.md` も削除済み。読むときは cdktn で `git show c423582^:<path>`（`<path>` にそのパス）。レプリケーションの監視の設計は cdktn の `app/docs/ai/feat06_replication_monitoring_design.md`（FEAT-06）。構築の手順は cdktn の `app/docs/operations.md`「環境を構築する」。
 
 ## 1. 今の状態
 
@@ -18,59 +18,122 @@
 
 | 対象 | 状態 |
 |---|---|
-| dev の環境 | 2026-11-23 に destroy を実行（終了と state が空かを再開時に確認。Google の PSA の接続と Cloud Run のサブネットで止まることがある: §6） |
+| dev の環境 | 2026-11-23 に destroy を実行。destroy 済み、state が空なのを 2026-12-05 に確認（Google の PSA の接続と Cloud Run のサブネットで止まることがある: §6） |
 | アプリのリポジトリ | `dev` は `03e3791`（PR #7 まで）。**PR #9 が未マージ**（`docs/journal-prune-and-feature-plan`）: `cluster-setup.sh --status`・`--force`、`buildspec.yml`（ECS の待ち 20 分とロールバックの検出）、手順書、本ファイル |
-| cdktn のリポジトリ | `main` の `1fc78e7` まで push 済み。**手元の未コミット**: `config/commonsettings.ts`（構築の構成）、`config/google/cloudsql/cloudsql.ts`（Cloud SQL の名前） |
+| cdktn のリポジトリ | `main` の `1fc78e7` まで push 済み。**手元の未コミット**: `config/commonsettings.ts`（構築の構成）、`config/google/cloudsql/cloudsql.ts`（Cloud SQL の名前）、監視（`app/config/*/monitoring.ts`・`azuremonitor.ts`、`app/clouds/*/monitoring.ts`、テスト、運用の文書。API-20b）、新しいファイル `app/docs/ai/feat06_replication_monitoring_design.md`（API-20a） |
 | cdktn の dev の設定 | 3 クラウド、`topology: cluster`、VPN `singleTunnel`、`hostZones: false`（プライベート DNS なし）、`dns: true`、ロードバランサーは 3 クラウドとも HTTPS、`alerting` 有効。API の最小台数は ECS 1・Cloud Run 1（最大 2）・Container Apps 1（最大 10）。構築の段階は 1。バージョン: cdktn 0.25.1、google プロバイダー 8.12、Terraform 1.17.2 |
 
-## 2. 次回やること
 
-| # | 作業 | 課金 | 関連 |
+## 2. 次にやる順番
+
+0. destroy の終了と state が空かを確認（§6）: 完了（2026-12-05。`state/dev/terraform.tfstate` のリソースが空なのを確認）
+1. 監視の見直し: API-20b（Azure の `api-errors` の誤報）は実装済み・未コミット、API-20a（レプリケーションの遅延・停止と、スロットの WAL のたまりの監視）は設計済み。次の一手は API-20b のコミットと API-20a の実装。課金なし（§3.1）
+2. フロントエンドの方針と API の認証方式の検討: FE-01 と API-23・API-25 を一緒に。課金なし（§3.2・§3.3）
+3. PR #9 のマージ（§3.6）
+4. 次の構築でまとめて確認（§3.9 の一覧）。課金あり。構築の前に Cloud SQL の名前を新しい日時に変える（§5）
+
+## 3. 残課題（テーマ別）
+
+優先度: P2 = 本番の前に必要、P3 = 改善。
+
+### 3.1 監視
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
 |---|---|---|---|
-| 0 | destroy の終了と state が空かを確認 | — | §6 |
-| 1 | **API の認証の方式の検討**（API にフロントエンドからだけ届く仕組み。WAF・レート制限と Azure の入り口の再検討を含む） | なし | API-23、API-25 |
-| 2 | Azure の `api-errors` の誤報を直す（段階 1〜3 の仮のイメージ〔nginx〕のログに一致して鳴る） | なし | API-20 |
-| 3 | レプリケーションの遅延・停止と、スロットの WAL のたまりの監視の設計 | なし | API-20 |
-| 4 | PR #9 のマージ | なし | — |
-| 5 | **次の構築でまとめて確認**（下の一覧） | あり | — |
+| API-20a | P2 | レプリケーションの遅延・停止と、スロットの WAL のたまりの監視 | 設計済み（2026-12-05、cdktn の `app/docs/ai/feat06_replication_monitoring_design.md`）。案 C（標準のメトリクスのアラーム ＋ 5 分ごとのチェックジョブ）。閾値は cdktn の設定ファイルで定義。Azure のストレージの自動拡張を有効にする。実装は未着手 |
+| API-20b | P2 | Azure の `api-errors` の誤報（段階 1〜3 の仮のイメージ〔nginx〕のログに一致して鳴る） | cdktn に実装済み・未コミット（2026-12-05）: `api-errors` を構築の段階 3 から作る（3 クラウド。設定の `fromStage: 3`）。条件は変えない。destroy の確認は §3.9 |
+| API-20c | P2 | 台数が上限に達した | AWS は Container Insights が必要。見送り中 |
+| API-20d | P2 | Azure の可用性テストの結果の確認 | 構築で確認（§3.9） |
+| API-20e | P2 | Google のアラートに severity がない | 軽微 |
+| CERT | — | Azure の Let's Encrypt の自動更新（期限の 30 日前） | 環境を 60 日以上残したときだけ関係する（初回は発行から約 60 日後）。未確認 |
 
-**5. 次の構築で確認すること**
+### 3.2 セキュリティ
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| API-23 | P2 | API にフロントエンドからだけ届く仕組み（API キー、署名付きヘッダー、ロードバランサー・WAF での制限、OIDC など） | 未着手。方式の検討から。今は誰でも書き込める（Azure の入り口には構築の直後からスキャナーのアクセスがある）。FE-01 と一緒に決める（§2 の 2） |
+| API-25 | P2 | WAF・レート制限 | 未着手。API-23 と一緒に。Azure の入り口は §4 |
+| API-26 | P2 | 本番の DB の管理者パスワード | dev は公開されているサンプルの値（了承済み）。stg・prod では必ず変える。Terraform の state にも残るので、state は作業端末だけに置く |
+| API-27 | P3 | API から DB への TLS の証明書の検証 | 今は `require`（暗号化のみ）。`verify-full` と CA の配布 |
+| API-28 | P3 | 作業用 VM のセキュリティグループ | AWS の VM が 3 クラウドと Cloud SQL の範囲から全ポートを受け付ける。必要なポートだけに |
+
+### 3.3 フロントエンド
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| FE-01 | 未定 | フロントエンドとバックエンドをセットで扱えるようにする。フロントエンド用の新しいリポジトリを用意し、cdktn で 3 クラウドのフロントエンドの構成を組む | 検討中（2026-12-05）。決まったこと: 静的サイトのホスティング、フロントエンド用の新しいリポジトリ、各クラウドのパイプラインでデプロイ、AWS は CloudFront＋S3、Google は LB＋GCS、1 つの公開の名前を Route 53 のヘルスチェックで各クラウド（`front.<cloud>.…`）に切り替え、証明書のエラーを出さない。未決: 公開の名前をルートドメインにするか `www` にするか（Azure の入り口が Application Gateway か Front Door かが決まる）、cdktn のリポジトリ・スタックの分け方。API にフロントエンドからだけ届く仕組み（API-23）と一緒に決める。設計書は cdktn の `app/docs/ai/feat05_frontend_design.md` に方針が決まってから作る |
+
+### 3.4 性能・容量
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| API-05 | P2 | 同時の書き込みの実測 | 往復と書き込みの時間は実測済み（§1）。`WRITE_ACK_TIMEOUT_MS`（既定 3000ms）の調整は不要。同時の書き込みは構築で確認（§3.9） |
+| API-06 | P2 | 接続数の見直し | 最大の台数で Google か Azure がプライマリのとき、`max_connections = 100` への余裕は 10〜15 本（§4）。台数の上限を上げるときと本番の前に見直す |
+
+### 3.5 運用のリハーサル
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| API-09 | P2 | 運用手順のリハーサルの残り | パスワードの変更（`docs/operations.md`「Passwords」）。切り替えと復帰は完了。構築で確認（§3.9） |
+
+### 3.6 環境・リリース
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| ENV | P2 | stg・prod の環境 | 各アカウントの CI/CD の接続、`.env.stg`・`.env.prod`、リリース手順で `dev` → `staging` → `prod` → `main` に昇格 |
+| PR-9 | — | PR #9 の内容: `cluster-setup.sh --status`・`--force`、`buildspec.yml`（ECS の待ち 20 分とロールバックの検出）、手順書、本ファイル | 未マージ（§2 の 3）。`buildspec.yml` は構築で確認（§3.9） |
+
+### 3.7 機能拡張
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| API-10 | P3 | MySQL 対応 | MySQL の構成で、どのノードもプライマリになれる双方向の複製・確認待ち・切り替え・変更履歴ができるかの検討（3 クラウドのマネージド MySQL で PoC）から |
+| API-11 | P3 | 強制切り替えで受信が少なかったノードを、初期化ではなく変更履歴から修復 | 今は `journal-diff.sh` で一覧にするだけ |
+| API-12 | P3 | 名前付きクエリの SQL の検証（起動時か `npm run generate` 時） | 今は実行するまで分からない |
+
+### 3.8 インフラの整理
+
+| ID | 優先度 | 内容 | 状態と次の一手 |
+|---|---|---|---|
+| INFRA | P3 | cdktn: deploy のたびに出る差分の整理、Google のアラートの部品の型から使えない比較を外す | 未着手 |
+
+### 3.9 次の構築で確認すること
+
+構築が要る（課金あり）。§2 の 4 で行う。
 
 | 確認 | 見ること | 関連 |
 |---|---|---|
 | 3 クラウドの HTTPS のクラスタ | 証明書の発行、`https://api.<cloud>test…/readyz` が 200、死活監視が 443 で緑 | — |
-| Azure の可用性テストの結果 | `AppAvailabilityResults` に 3 地点の `Success = True`（前回は結果を確かめられなかった） | API-20 |
+| Azure の可用性テストの結果 | `AppAvailabilityResults` に 3 地点の `Success = True`（前回は結果を確かめられなかった） | API-20d |
 | `cluster-setup.sh --force` をクラウドで | プライマリの DB を止めて、生きているクラウドの VM から実行 | API-09 |
 | `buildspec.yml` | ECS のデプロイを 20 分まで待ち、ロールバックで失敗になる | PR #9 |
 | パスワードの変更のリハーサル | `app_api` と `app_repl` を変え、API を作り直してつながる | API-09 |
 | 同時の書き込みの実測 | 毎秒 700〜800 件という上限の想定（§4 の接続数） | API-05、API-06 |
 | destroy で PSA の接続が止まらないか | cdktn `1fc78e7` の `deletion_policy = "REMOVE_PEERING"` で、手で消さずに destroy が通るか | — |
+| `api-errors` を段階 3 からにした後の destroy | `npm run before-destroy` の後に削除の計画を出し、「Provider configuration not present」が出ず、`api-errors` のリソースが削除の対象に入っている（手元の合成では、段階 1 と 3 でプロバイダーの定義が同じことを確認済み） | API-20b |
 
-構築の前に: Cloud SQL の名前を新しい日時に変える（§5）。
+### 3.10 完了
 
-## 3. 残課題
-
-優先度: P2 = 本番の前に必要、P3 = 改善。
-
-| ID | 優先度 | 内容 | 状態と次の一手 |
-|---|---|---|---|
-| API-23 | P2 | API にフロントエンドからだけ届く仕組み（API キー、署名付きヘッダー、ロードバランサー・WAF での制限、OIDC など） | 未着手。方式の検討から。今は誰でも書き込める（Azure の入り口には構築の直後からスキャナーのアクセスがある） |
-| API-25 | P2 | WAF・レート制限 | 未着手。API-23 と一緒に。Azure の入り口は §4 |
-| API-20 | P2 | 監視の残り | (a) レプリケーションの遅延・停止とスロットの WAL のたまり、(b) Azure の `api-errors` の誤報（条件をアプリのメッセージに絞るか、API のデプロイまでアラートを作らない）、(c) 台数が上限に達した（AWS は Container Insights が必要。見送り中）、(d) Azure の可用性テストの結果の確認、(e) Google のアラートに severity がない（軽微） |
-| API-09 | P2 | 運用手順のリハーサルの残り | パスワードの変更（`docs/operations.md`「Passwords」）。切り替えと復帰は完了 |
-| API-05 | P2 | 同時の書き込みの実測 | 往復と書き込みの時間は実測済み（§1）。`WRITE_ACK_TIMEOUT_MS`（既定 3000ms）の調整は不要 |
-| API-06 | P2 | 接続数の見直し | 最大の台数で Google か Azure がプライマリのとき、`max_connections = 100` への余裕は 10〜15 本（§4）。台数の上限を上げるときと本番の前に見直す |
-| API-26 | P2 | 本番の DB の管理者パスワード | dev は公開されているサンプルの値（了承済み）。stg・prod では必ず変える。Terraform の state にも残るので、state は作業端末だけに置く |
-| API-27 | P3 | API から DB への TLS の証明書の検証 | 今は `require`（暗号化のみ）。`verify-full` と CA の配布 |
-| API-28 | P3 | 作業用 VM のセキュリティグループ | AWS の VM が 3 クラウドと Cloud SQL の範囲から全ポートを受け付ける。必要なポートだけに |
-| ENV | P2 | stg・prod の環境 | 各アカウントの CI/CD の接続、`.env.stg`・`.env.prod`、リリース手順で `dev` → `staging` → `prod` → `main` に昇格 |
-| API-10 | P3 | MySQL 対応 | MySQL の構成で、どのノードもプライマリになれる双方向の複製・確認待ち・切り替え・変更履歴ができるかの検討（3 クラウドのマネージド MySQL で PoC）から |
-| API-11 | P3 | 強制切り替えで受信が少なかったノードを、初期化ではなく変更履歴から修復 | 今は `journal-diff.sh` で一覧にするだけ |
-| API-12 | P3 | 名前付きクエリの SQL の検証（起動時か `npm run generate` 時） | 今は実行するまで分からない |
-| INFRA | P3 | cdktn: deploy のたびに出る差分の整理、Google のアラートの部品の型から使えない比較を外す | 未着手 |
-| CERT | — | Azure の Let's Encrypt の自動更新（期限の 30 日前） | 環境を 60 日以上残したときだけ関係する（初回は発行から約 60 日後）。未確認 |
-
-**完了**: API-01〜04、06（プールの縮小）〜08、13〜19、21、22、24、29。
+| ID | 内容 |
+|---|---|
+| API-01 | クラウドでの初回 DB セットアップ |
+| API-02 | cdktn: 各 API コンテナの環境変数とシークレット参照 |
+| API-03 | 各コンテナから他クラウドの DB（5432）へ接続できるかの確認 |
+| API-04 | マネージド DB での権限の確認（CREATE DATABASE・組み込みロケール・`pg_replication_origin_status`） |
+| API-06 | 接続数: 自クラウド用プールの縮小（`DB_POOL_MAX` 10 → 4）と、他ノード用プールの分離（`DB_PEER_POOL_MAX`）（接続数の見直しは §3.4 の API-06 に残る） |
+| API-07 | 変更履歴の削除の定期実行（マネージドのジョブ） |
+| API-08 | シークレットの管理方式（案 A'） |
+| API-13 | `compose.yaml` 冒頭のコメントの参照先を README に修正 |
+| API-14 | ローカルの `main` を `origin/main` に戻す |
+| API-15 | ブランチ運用への移行（`dev`・`staging`・`prod`） |
+| API-16 | リリースの安全対策（ビルドでのテスト、版の確認、`/readyz`） |
+| API-17 | `docs/getting-started.md` のシークレットの手順を A' に合わせる |
+| API-18 | アプリ用 DB `appdb` の作成（`database-create.sh`） |
+| API-19 | 1・2・3 クラウドのどの構成でも API が動くようにする |
+| API-21 | 整理（`pg_subscription` の参照を現在の DB に限定、`architecture.md` の説明など） |
+| API-22 | 冗長構成の確認（API の複数台、DB の冗長化） |
+| API-24 | セキュリティ: 正式な証明書（HTTPS、自動発行と自動更新） |
+| API-29 | コンテナをロードバランサー以外から入れないようにする |
 
 ## 4. 決定事項（今も有効なもの）
 
