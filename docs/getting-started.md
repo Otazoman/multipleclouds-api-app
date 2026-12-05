@@ -36,7 +36,7 @@ The APIs run in one of two ways (set in the infrastructure repository,
   cluster later keeps the data of one of them only (the others are reset
   and copied from it: [operations.md](operations.md#adding-a-removed-node-back)).
 
-The infrastructure repository (`cdktn_multicloud_backend`) must have
+The infrastructure repository (`cdktn_multicloud_webinfra`) must have
 created, for every participating cloud:
 
 - the network and, for a cluster, the site-to-site VPN between the clouds,

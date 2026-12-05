@@ -26,7 +26,7 @@
 - The databases replicate every change to each other with PostgreSQL native
   logical replication, so every cloud can read every row.
 - Networks, VPN, private DNS, databases, container services and CI/CD are
-  created by the infrastructure repository (`cdktn_multicloud_backend`).
+  created by the infrastructure repository (`cdktn_multicloud_webinfra`).
 
 ### Cluster or clouds alone
 
