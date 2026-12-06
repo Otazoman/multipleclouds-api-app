@@ -9,9 +9,13 @@
 #   _IMAGE_NAME     image name in the repository
 #   _PRUNE_JOB      Cloud Run job running the same image (journal pruning;
 #                   empty: none)
+#   _REPLICATION_CHECK_JOB
+#                   Cloud Run job running the same image (replication check;
+#                   empty: none)
 substitutions:
   _IMAGE_NAME: multicloud-api
   _PRUNE_JOB: ""
+  _REPLICATION_CHECK_JOB: ""
 
 steps:
   - id: build
@@ -45,6 +49,17 @@ steps:
       - |
         if [ -n "${_PRUNE_JOB}" ]; then
           gcloud run jobs update "${_PRUNE_JOB}" \
+            --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:$SHORT_SHA \
+            --region=${_REGION} --quiet
+        fi
+  - id: update-replication-check-job
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        if [ -n "${_REPLICATION_CHECK_JOB}" ]; then
+          gcloud run jobs update "${_REPLICATION_CHECK_JOB}" \
             --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:$SHORT_SHA \
             --region=${_REGION} --quiet
         fi

@@ -13,6 +13,9 @@
 #   CONTAINER_APP_NAME  Container App name
 #   PRUNE_JOB_NAME      Container Apps job running the same image (journal
 #                       pruning; not set: none)
+#   REPLICATION_CHECK_JOB_NAME
+#                       Container Apps job running the same image (replication
+#                       check; not set: none)
 trigger: none # set on the pipeline (CI trigger override)
 pr: none
 
@@ -34,6 +37,10 @@ steps:
         --image "$IMAGE" --only-show-errors --output none
       if [ -n "${PRUNE_JOB_NAME:-}" ]; then
         az containerapp job update --name "$PRUNE_JOB_NAME" --resource-group "$RESOURCE_GROUP" \
+          --image "$IMAGE" --only-show-errors --output none
+      fi
+      if [ -n "${REPLICATION_CHECK_JOB_NAME:-}" ]; then
+        az containerapp job update --name "$REPLICATION_CHECK_JOB_NAME" --resource-group "$RESOURCE_GROUP" \
           --image "$IMAGE" --only-show-errors --output none
       fi
       echo "Deployed $IMAGE"
