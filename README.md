@@ -233,6 +233,8 @@ from each cloud's secret store.
 | `WRITE_ACK_TIMEOUT_MS` | Wait for the confirmation (default `3000`)      |
 | `PRIMARY_REFRESH_INTERVAL_MS` | How often the primary is looked up (default `5000`) |
 | `JOURNAL_RETENTION_DAYS` | Journal pruning job (`node dist/prune.js`) only: days the write journal keeps a write and its idempotency key (default `30`) |
+| `REPLICATION_MAX_SLOT_WAL_BYTES` | Replication check job (`node dist/replication-check.js`) only: WAL kept for one subscriber before the check fails (default `1073741824`, 1 GiB) |
+| `REPLICATION_MAX_RECEIVE_DELAY_MINUTES` | Replication check job only: minutes without a message from a publisher before the check fails (default `10`) |
 
 ## Errors
 

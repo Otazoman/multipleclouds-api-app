@@ -127,6 +127,7 @@ silently diverge the databases.
 | `src/server.ts` | HTTP server: health endpoints and `/graphql` |
 | `src/cluster.ts` | Write routing: primary lookup, write transactions, commit confirmation |
 | `src/prune.ts` | Journal pruning job (`node dist/prune.js`), scheduled by the infrastructure |
+| `src/replication-check.ts` | Replication check job (`node dist/replication-check.js`), scheduled by the infrastructure |
 | `src/migrations.ts` | Readiness: are this image's migrations applied to this cloud's database |
 | `models/*.yaml` | Model definitions (tables and the GraphQL API); see `docs/models.md` |
 | `src/models/` | Loading / validating models; DDL and snapshot diff |

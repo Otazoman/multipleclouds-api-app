@@ -233,6 +233,8 @@ API と変更履歴の削除ジョブは、標準出力・標準エラーにロ�
 | `Readiness check failed: <接続のエラー>` | API がデータベースに接続・ログインできない | データベース、`DB_*`、シークレット `db-api-password` が `app_api` のパスワードと一致するか（`scripts/api-role-setup.sh`）を確認する |
 | `Idle connection to <host> failed` | あるノードへのプールの接続が切れた（他のクラウドの障害など） | 多くは一時的。繰り返すならそのノードを確認する（「クラウド障害」） |
 | `Journal pruning failed: <理由>` | 毎日の変更履歴の削除ジョブが失敗した | 理由を確認する。`No reachable primary` はどのノードも読めなかったということ（プライマリと `scripts/switchover.sh` を確認）。手動で削除するには `scripts/journal-prune.sh`（「変更履歴（ジャーナル）」） |
+| `Replication check failed: <問題>` | レプリケーションの確認ジョブ（`node dist/replication-check.js`）が、このノードの問題を見つけた（「レプリケーションの監視」を参照） | 挙げられた問題を直す。`<接続のエラー>` は readiness の失敗と同じ対処 |
+| `Replication check OK on <node>: N slots, M subscriptions` | レプリケーションの確認ジョブが問題を見つけなかった（エラーではない） | — |
 | `Primary: <node> (epoch N)` | API がプライマリを見つけた（エラーではない） | — |
 
 ロードバランサーの 5xx のアラートは、多くの場合、同じ時間帯の readiness の失敗（正常な API がない）や API のエラーと一緒に
@@ -252,6 +254,29 @@ scripts/replication-status.sh
 | apply errors | `0` | 件数が増えている：「適用エラー」を参照 |
 
 他のノードが停止している間、すべてのノードで `retained_wal` が増えます。長時間の障害中はデータベースのディスク使用量を監視してください。
+
+### レプリケーションの確認ジョブ
+
+`node dist/replication-check.js`（`src/replication-check.ts`）は、API のイメージを API の設定で、各ノードで
+数分ごとに実行します（スケジュールはインフラのリポジトリが設定します）。このノードだけを対象に
+`ops.replication_health()`（migrations/0005）を読み、次の場合は終了コード 1 と
+`Replication check failed: <問題>` の行で失敗します：
+
+- `mc_sub_%` のレプリケーションスロットが非アクティブ、`wal_status` が `lost` か `unreserved`、または
+  保持する WAL が `REPLICATION_MAX_SLOT_WAL_BYTES`（既定 1 GiB）を超えている；
+- `mc_sub_%` のサブスクリプションが無効、適用ワーカーがない、または
+  `REPLICATION_MAX_RECEIVE_DELAY_MINUTES`（既定 10 分）を超えてメッセージを受信していない（一度も受信していない場合も含む）。
+
+スロットもサブスクリプションもないノード（単一ノードの構成）は、件数を出したうえで正常とします。適用エラーは
+確認しません（「適用エラー」を参照）。
+
+デプロイの順序：マイグレーション 0005 を含むイメージは、デプロイの前に各ノードで `scripts/migrate.sh` と
+`scripts/api-role-setup.sh`（新しい `EXECUTE` の権限）を実行する必要があります。実行しないと、その `/readyz` は
+`503` のままになります。ジョブを手動で試す場合も、API の環境変数を使って同じように実行します。
+
+初回のビルドで確認すること：書き込みがない間も `last_msg_receipt_time` が進み続けること（パブリッシャーの
+keepalive）。進まない場合、受信の遅れの確認が書き込みのないノードで失敗します。その場合は
+`REPLICATION_MAX_RECEIVE_DELAY_MINUTES` を大きくするか、確認を外してから使ってください。
 
 ## 適用エラー
 

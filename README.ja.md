@@ -227,6 +227,8 @@ API は環境変数から設定を読みます（`src/config.ts`）。[.env.samp
 | `WRITE_ACK_TIMEOUT_MS` | 確認を待つ時間（既定 `3000`）                   |
 | `PRIMARY_REFRESH_INTERVAL_MS` | プライマリを確認する間隔（既定 `5000`）  |
 | `JOURNAL_RETENTION_DAYS` | ジャーナルの削除ジョブ（`node dist/prune.js`）のみ：書き込みと冪等キーを保持する日数（既定 `30`） |
+| `REPLICATION_MAX_SLOT_WAL_BYTES` | レプリケーションの確認ジョブ（`node dist/replication-check.js`）のみ：1 つのサブスクライバーのために保持する WAL の上限（バイト。超えると失敗。既定 `1073741824`、1 GiB） |
+| `REPLICATION_MAX_RECEIVE_DELAY_MINUTES` | レプリケーションの確認ジョブのみ：パブリッシャーからメッセージが届かない時間の上限（分。超えると失敗。既定 `10`） |
 
 ## エラー
 
