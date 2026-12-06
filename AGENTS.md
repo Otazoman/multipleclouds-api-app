@@ -13,7 +13,7 @@ A GraphQL CRUD API deployed active/active to AWS, Google Cloud and Azure.
 - The databases replicate to each other with bidirectional native logical
   replication (`scripts/replication-setup.sh`)
 - Infrastructure (networks, VPN, databases, container services, CI/CD) is
-  defined in the separate repository `cdktn_multicloud_backend`. Do not
+  defined in the separate repository `cdktn_multicloud_webinfra`. Do not
   assume infrastructure details; read that repository or ask.
 
 See `docs/architecture.md` for the design.
