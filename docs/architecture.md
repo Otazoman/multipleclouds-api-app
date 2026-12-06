@@ -198,6 +198,12 @@ not replicated (use `DELETE` for data that must disappear everywhere).
 The subscriptions' connection strings (with the replication passwords) are
 updated by `scripts/replication-setup.sh` whenever they change.
 
+Each node's slots and subscriptions are checked by a scheduled job
+(`src/replication-check.ts`, through `ops.replication_health()` in schema
+`ops`): it fails on an inactive or lost slot, WAL kept above a limit, or a
+subscription that is disabled or has stopped receiving
+([operations.md](operations.md#replication-check-job)).
+
 ## Database roles
 
 | Role | Created by | Purpose |

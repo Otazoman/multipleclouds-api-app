@@ -41,6 +41,13 @@ export interface AppConfig {
    * journal pruning job (src/prune.ts).
    */
   journalRetentionDays: number;
+  /** Limits of the replication check job (src/replication-check.ts). */
+  replicationCheck: {
+    /** WAL kept for one subscriber before the check fails. */
+    maxSlotWalBytes: number;
+    /** Minutes without a message from the publisher before the check fails. */
+    maxReceiveDelayMinutes: number;
+  };
 }
 
 const CLOUD_ID_PATTERN = /^[a-z][a-z0-9]*$/;
@@ -58,6 +65,8 @@ const DEFAULT_ACK_PEERS = 1;
 const DEFAULT_ACK_TIMEOUT_MS = 3000;
 const DEFAULT_PRIMARY_REFRESH_MS = 5000;
 const DEFAULT_JOURNAL_RETENTION_DAYS = 30;
+const DEFAULT_MAX_SLOT_WAL_BYTES = 1024 * 1024 * 1024; // 1 GiB
+const DEFAULT_MAX_RECEIVE_DELAY_MINUTES = 10;
 
 type Env = Record<string, string | undefined>;
 
@@ -203,5 +212,17 @@ export const loadConfig = (env: Env = process.env): AppConfig => {
       "JOURNAL_RETENTION_DAYS",
       DEFAULT_JOURNAL_RETENTION_DAYS,
     ),
+    replicationCheck: {
+      maxSlotWalBytes: integer(
+        env,
+        "REPLICATION_MAX_SLOT_WAL_BYTES",
+        DEFAULT_MAX_SLOT_WAL_BYTES,
+      ),
+      maxReceiveDelayMinutes: integer(
+        env,
+        "REPLICATION_MAX_RECEIVE_DELAY_MINUTES",
+        DEFAULT_MAX_RECEIVE_DELAY_MINUTES,
+      ),
+    },
   };
 };

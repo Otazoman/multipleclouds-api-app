@@ -89,4 +89,24 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, DB_SSLMODE: "prefer" })).toThrow("DB_SSLMODE");
     expect(() => loadConfig({ ...base, PORT: "0" })).toThrow("PORT");
   });
+
+  test("applies the replication check limits", () => {
+    expect(loadConfig(base).replicationCheck).toEqual({
+      maxSlotWalBytes: 1073741824,
+      maxReceiveDelayMinutes: 10,
+    });
+    expect(
+      loadConfig({
+        ...base,
+        REPLICATION_MAX_SLOT_WAL_BYTES: "2048",
+        REPLICATION_MAX_RECEIVE_DELAY_MINUTES: "3",
+      }).replicationCheck,
+    ).toEqual({ maxSlotWalBytes: 2048, maxReceiveDelayMinutes: 3 });
+    expect(() => loadConfig({ ...base, REPLICATION_MAX_SLOT_WAL_BYTES: "-1" })).toThrow(
+      "REPLICATION_MAX_SLOT_WAL_BYTES",
+    );
+    expect(() => loadConfig({ ...base, REPLICATION_MAX_RECEIVE_DELAY_MINUTES: "0.5" })).toThrow(
+      "REPLICATION_MAX_RECEIVE_DELAY_MINUTES",
+    );
+  });
 });

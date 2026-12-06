@@ -266,6 +266,8 @@ guide, "Alerting").
 | `Readiness check failed: <connection error>` | The API cannot reach or log in to its database | Check the database, `DB_*`, and that the `db-api-password` secret matches the `app_api` password (`scripts/api-role-setup.sh`) |
 | `Idle connection to <host> failed` | A pooled connection to a node broke (e.g. another cloud is down) | Usually transient; if it repeats, check that node ("Cloud outage") |
 | `Journal pruning failed: <reason>` | The daily journal pruning job failed | Check the reason; `No reachable primary` means no node could be read (check the primary and `scripts/switchover.sh`). Prune by hand with `scripts/journal-prune.sh` ("Write journal") |
+| `Replication check failed: <problems>` | The replication check job (`node dist/replication-check.js`) found a problem on this node (see "Monitoring replication") | Fix the listed problem; `<connection error>` as for the readiness check |
+| `Replication check OK on <node>: N slots, M subscriptions` | The replication check job found no problem (not an error) | — |
 | `Primary: <node> (epoch N)` | The API found the primary (not an error) | — |
 
 A 5xx alert of a load balancer usually comes with readiness failures (no
@@ -287,6 +289,34 @@ scripts/replication-status.sh
 
 `retained_wal` grows on every node while another node is down. Watch the
 database disk usage during a long outage.
+
+### Replication check job
+
+`node dist/replication-check.js` (`src/replication-check.ts`) runs the API's
+image with the API's settings on each node, every few minutes (the
+infrastructure repository schedules it). It reads `ops.replication_health()`
+(migrations/0005) on this node only, and fails with exit code 1 and the line
+`Replication check failed: <problems>` when:
+
+- a `mc_sub_%` replication slot is not active, has `wal_status` `lost` or
+  `unreserved`, or keeps more WAL than `REPLICATION_MAX_SLOT_WAL_BYTES`
+  (default 1 GiB);
+- a `mc_sub_%` subscription is disabled, has no apply worker, or has not
+  received a message for more than `REPLICATION_MAX_RECEIVE_DELAY_MINUTES`
+  (default 10), or never has.
+
+A node with no slots and no subscriptions (single-node setup) is reported as
+OK, with the counts. Apply errors are not checked: see "Apply errors".
+
+Deploy order: an image with migration 0005 needs `scripts/migrate.sh` and
+`scripts/api-role-setup.sh` on each node before it is deployed (the new
+`EXECUTE` grant). Without them its `/readyz` stays `503`. Run the job by hand
+the same way, with the API's environment variables, to test it.
+
+To be confirmed on the first build: `last_msg_receipt_time` must keep moving
+while no writes happen (the publisher's keepalives). If it does not, the
+delay check would fail on an idle node: raise
+`REPLICATION_MAX_RECEIVE_DELAY_MINUTES` or remove the check before relying on it.
 
 ## Apply errors
 
