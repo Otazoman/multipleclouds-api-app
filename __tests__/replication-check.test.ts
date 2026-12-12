@@ -147,6 +147,8 @@ describe("main", () => {
   let errorSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    // main() reads the clock; the fixtures are relative to `now`.
+    jest.useFakeTimers({ now, doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
     savedEnv = { ...process.env };
     Object.assign(process.env, env);
     logs = [];
@@ -156,6 +158,7 @@ describe("main", () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     process.env = savedEnv;
     process.exitCode = undefined;
     logSpy.mockRestore();
