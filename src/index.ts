@@ -31,6 +31,7 @@ const server = createAppServer(
   config.version,
   // A missing migrations/ stops the container at startup, like invalid models.
   new MigrationCheck(pool, migrationVersions()),
+  config.originVerifyToken,
 );
 
 void cluster.start();

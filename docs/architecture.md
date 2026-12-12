@@ -51,7 +51,7 @@ the others are reset and copied from it ([operations.md](operations.md),
 | --- | --- |
 | `src/index.ts` | Loads the configuration, creates one connection pool per node, starts the server, closes cleanly on `SIGTERM` / `SIGINT` |
 | `src/config.ts` | Reads and validates environment variables; a misconfigured container fails at startup |
-| `src/server.ts` | HTTP server: `/`, `/healthz` (liveness), `/readyz` (readiness of this cloud's database, including its migrations), `/graphql` |
+| `src/server.ts` | HTTP server: `/`, `/healthz` (liveness), `/readyz` (readiness of this cloud's database, including its migrations), `/graphql`; the `/api` prefix is accepted for every path; with `ORIGIN_VERIFY_TOKEN` set, every path except the health endpoints requires the `X-Origin-Verify` header |
 | `src/cluster.ts` | Write routing: finds the primary (`ClusterState`), runs write transactions on it, records them in the journal, handles idempotency keys and waits for the confirmation (`PrimaryWriter`) |
 | `models/*.yaml` | Model definitions, one per table ([models.md](models.md)) |
 | `src/models/` | Reading and validating the definitions (`load.ts`); DDL and the snapshot diff (`ddl.ts`) |

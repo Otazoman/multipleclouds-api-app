@@ -157,6 +157,8 @@ gh pr create --base dev --title "<変更内容>" --body "<理由、マイグレ�
    curl https://<endpoint>/readyz    # 200
    ```
 
+   `ORIGIN_VERIFY_TOKEN` を設定しているクラウドでは、`/`・`/healthz`・`/readyz` 以外のリクエストに `X-Origin-Verify` ヘッダーが必要です（ない場合は `403`）。上のヘルスチェックはヘッダーなしで使えます。デプロイ済みのエンドポイントで `/graphql` を呼ぶときは、`curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...` のようにヘッダーを付けます。ローカルの compose ではトークンを設定しません。
+
    プライマリ以外のクラウドの API からの書き込みも確認します（README の「API を確認する」）。
 
 4. 一部のクラウドだけ失敗した場合は、原因を直してそのクラウドのビルドを再実行します（CodeBuild、

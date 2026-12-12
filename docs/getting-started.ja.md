@@ -242,6 +242,7 @@ scripts/node-setup.sh aws               # Google・Azure の VM では google / 
 | `DB_USER`, `DB_PASSWORD` | `app_api` とそのパスワード（シークレットストアから） |
 | `DB_SSLMODE` | `require`。または `verify-full` と `DB_SSL_CA_FILE` |
 | `GRAPHIQL_ENABLED` | `false` |
+| `ORIGIN_VERIFY_TOKEN` | インフラの `ORIGIN_VERIFY_TOKEN`（`.env.<env>`。シークレットストアから渡す）。フロントエンドの入口が `X-Origin-Verify` ヘッダーで送る値。未設定なら確認しない |
 | `PEER_NODES` | 他のノード。AWS なら `google,azure` |
 | `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | `PEER_NODES` の各ノードについて、このクラウドから接続できるデータベースのアドレス（プライベート DNS 名）と、`app_api` のパスワード（`DB_PASSWORD` と同じシークレット） |
 | `WRITE_ACK_PEERS` | `1`（既定） |
@@ -289,6 +290,8 @@ Azure：Azure DevOps でパイプライン `multicloud-api-deploy` を開き、*
 curl https://<endpoint>/healthz   # {"status":"ok","cloud":"<cloud>","version":"<commit>"}
 curl https://<endpoint>/readyz    # データベースが応答し、マイグレーションが適用済みなら 200
 ```
+
+`ORIGIN_VERIFY_TOKEN` を設定しているクラウドでは、`/`・`/healthz`・`/readyz` 以外のリクエストに `X-Origin-Verify` ヘッダーが必要です（ない場合は `403`）。上のヘルスチェックはヘッダーなしで使えます。デプロイ済みのエンドポイントで `/graphql` を呼ぶときは、`curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...` のようにヘッダーを付けます。ローカルの compose ではトークンを設定しません。
 
 続けて、README のローカルテストと同じように、あるクラウドでアイテムを作成し、別のクラウドから
 読み出します。API のログに `Primary: <node> (epoch N)` が出ていることも確認します。

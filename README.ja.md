@@ -214,6 +214,7 @@ API は環境変数から設定を読みます（`src/config.ts`）。[.env.samp
 | `CLOUD_ID`         | このインスタンスが動くクラウド（`aws`、`google`、`azure`） |
 | `PORT`             | 待ち受けポート（既定 `8080`）                       |
 | `GRAPHIQL_ENABLED` | `true` で `/graphql` に GraphiQL を提供（ローカル専用） |
+| `ORIGIN_VERIFY_TOKEN` | 設定すると、`GET /`・`/healthz`・`/readyz` 以外のすべてのリクエストに、この値と同じ `X-Origin-Verify` ヘッダーが必要です。ない場合は `403` を返します。空なら確認しません（既定） |
 | `APP_VERSION`      | イメージのコミット。ヘルスチェックの応答に含める（`Dockerfile` が設定。既定 `unknown`） |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | 自クラウドのデータベース |
 | `DB_SSLMODE`       | `disable`、`require`（既定）、`verify-full`         |
@@ -267,6 +268,8 @@ mutation {
 | `/`, `/healthz` | liveness（データベースにアクセスしない）|
 | `/readyz`  | readiness：自クラウドのデータベースが応答し、イメージに含まれるマイグレーションがすべて適用済み（そのノードで `scripts/migrate.sh` を実行するまで `503`）。プライマリは確認しない |
 | `/graphql` | GraphQL API                                  |
+
+すべてのパスは `/api` を付けても同じように使えます（`/api/graphql` は `/graphql`、`/api/healthz` は `/healthz`、`/api` は `/`）。フロントエンドはこの接頭辞を使います。`ORIGIN_VERIFY_TOKEN` を設定すると、`/`・`/healthz`・`/readyz`（`/api` を付けた場合も含む）以外のパスには `X-Origin-Verify: <token>` ヘッダーが必要です。ない場合は `403` を返します。
 
 ヘルスチェックはどれも `{"status", "cloud", "version"}` を返します。`version` はイメージのビルド元の
 コミットで、すべてのクラウドで同じ版が動いているかの確認に使います。
