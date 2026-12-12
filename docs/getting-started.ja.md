@@ -232,7 +232,7 @@ scripts/node-setup.sh aws               # Google・Azure の VM では google / 
 ## 4. API コンテナの設定
 
 各クラウドのコンテナには次の環境変数が必要です。インフラのリポジトリが、CI/CD のデプロイ先のサービスに、
-データベースが有効なクラウドの分を設定します（そのリポジトリの `config/apicontainer.ts`。
+データベースが有効なクラウドの分を設定します（そのリポジトリの `app/src/config/shared/apicontainer.ts`。
 [.env.sample](../.env.sample) も参照）：
 
 | 変数 | 値 |
