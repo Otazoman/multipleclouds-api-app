@@ -2,7 +2,7 @@
 
 - 最終更新: 2026-12-12。**再開時は §2「次にやる順番」から。**
 - このファイルには、今の状態・次にやること・残課題・今も有効な決定・注意点だけを書く。終わった課題の経緯は Git の履歴と各設計書にある（この書き換えの前の版: `git show a4cdb1d:docs/ai/FEATURE-PLAN.md`）。
-- 設計書（cdktn の `app/docs/ai/`）: `feat05_frontend_design.md`（FE-01）、`feat06_replication_monitoring_design.md`（API-20a）、`feat07_layout_cleanup_design.md`（ディレクトリとファイル名の整理）。削除済みの FEAT-01・03・04 の設計書は cdktn で `git show c423582^:app/docs/ai/<file>`。
+- 設計書（cdktn の `app/docs/ai/`）: `feat05_frontend_design.md`（FE-01。配信と API-23 は §16）、`feat06_replication_monitoring_design.md`（API-20a）、`feat07_layout_cleanup_design.md`（ディレクトリとファイル名の整理）。削除済みの FEAT-01・03・04 の設計書は cdktn で `git show c423582^:app/docs/ai/<file>`。
 - 手順: 構築・destroy・既知の問題は cdktn の `app/docs/operations.md`（英・日）。アプリ側は `docs/getting-started.md`・`docs/operations.md`。
 
 ## 1. 今の状態
@@ -12,7 +12,7 @@
 | 対象 | 状態 |
 |---|---|
 | アプリ（`multicloud_api_apps`） | `dev` は `a4cdb1d`（PR #11 まで。API-20a のチェックジョブとパイプライン）。`staging`・`prod`・`main` は `cfe7426`（2026-10-12）のまま。PR は #9〜#11 までマージ済み |
-| cdktn（`cdktn_multicloud_webinfra`） | `main` は `50816e5`（PR #9 ＋ ファイル名の統一の方針メモ）。PR #1〜#9 マージ済み: スタックを base・backend・frontend に分割、3 クラウドの静的サイト、公開の名前（FE-01 PR1〜5）、レプリケーションの監視（API-20a）、`api-errors` を段階 3 から（API-20b、`b34b289`）、設定の整理と `src/` への移動（FEAT-07 PR-a・PR-b） |
+| cdktn（`cdktn_multicloud_webinfra`） | `main` は `a359777`（PR #10 まで）。開いている PR: #11（資料を 3 スタック構成に）、#12（FEAT-07 PR-c2。#11 の上に積んである）。PR #10 は FEAT-07 PR-c1（ファイル名の書き方の統一）。PR #1〜#9: スタックを base・backend・frontend に分割、3 クラウドの静的サイト、公開の名前（FE-01 PR1〜5）、レプリケーションの監視（API-20a）、`api-errors` を段階 3 から（API-20b、`b34b289`）、設定の整理と `src/` への移動（FEAT-07 PR-a・PR-b） |
 | dev の環境 | destroy 済み。`state/dev/` の `base`・`backend` の state は空（2026-12-06）。分割後の 3 スタックの構成はまだ一度も構築していない |
 | バージョン | cdktn 0.25.1、プロバイダー aws 26.0.1・azurerm 19.1.0・google 22.1.0。構成は cdktn の `app/src/config/commonsettings.ts` |
 
@@ -27,11 +27,9 @@
 
 ## 2. 次にやる順番
 
-1. **FEAT-07 PR-c1: ファイル名の書き方の統一**（cdktn。機械的な改名、動きは変えない）。作業一覧は feat07 §11.7（38 項目）。資料の参照（約 750 か所）も同じ PR で直す。確認は tsc・jest 全件・3 スタックの合成の byte 一致（feat07 §11.4）。課金なし
-2. **資料の内容の書き直し**（cdktn。PR-c1 の後）: 3 スタック構成（base・backend・frontend）に合わせて README・docs の構成と説明を見直す。範囲は着手時に決める（§3.1 の DOC）。課金なし
-3. **FEAT-07 PR-c2: 名前の意味の統一**（cdktn）。要決定 4 件（feat07 §11.6）を決めてから。課金なし
-4. **FE-01 PR6: フロントエンド用リポジトリと CI/CD の設計**。API-23・API-25 と一緒に決める（§3.3）。課金なし（設計のみ）
-5. **次の構築でまとめて確認**（§4）。課金あり。構築の前に Cloud SQL の名前を新しい日時に変える（§6）
+1. **cdktn の PR #11（資料）と #12（FEAT-07 PR-c2）のマージ**。#12 は #11 の上に積んである（#11 のマージの後に base が `main` に変わる）
+2. **FE-01 PR6 と API-23 の実装**（設計は cdktn の feat05 §16。方針決定 2026-12-12）。先に §16.6 の要決定（ヘッダーの名前など）を決める。順番は §16.5: アプリのミドルウェア（API-23a）→ cdktn backend のシークレット（API-23b）→ cdktn frontend の `/api/*` の経路（PR6a）→ 配信の ID と GitHub のプロバイダー（PR6b。依存関係の追加の承認）→ フロントエンドのリポジトリ（PR6c）。課金なし
+3. **次の構築でまとめて確認**（§4）。課金あり。構築の前に Cloud SQL の名前を新しい日時に変える（§6）
 
 ## 3. 残課題（テーマ別）
 
@@ -41,9 +39,8 @@
 
 | ID | 優先度 | 内容 | 状態と次の一手 |
 |---|---|---|---|
-| FEAT07-c1 | P3 | ファイル名の書き方の統一（小文字の続け書き、シェルは kebab-case、スタックは `<stack>stack.ts`、クラス名 `BackendStack`） | 方針決定済み（2026-12-06）、未着手。§2 の 1 |
-| FEAT07-c2 | P3 | 名前の意味の統一（LB・監視・ログ・CI/CD の設定ファイル名をクラウド間でそろえる、`crosscloud.ts` の扱い、未使用ファイルの削除など） | 要決定 4 件（feat07 §11.6）。§2 の 3 |
-| DOC | P3 | 3 スタック構成に合わせた資料の書き直し | 未着手。例: `operations.md` の「スタック」の frontend の説明に Azure の静的サイトがない。PR-c1 の後に範囲を決める |
+| FEAT07-c2 | P3 | 名前の意味の統一（入口を `orchestrator.ts` に、`crosscloud.ts` の削除、CI/CD・監視の設定名、単数と複数、未使用ファイルの削除） | 実装済み、PR #12（レビュー待ち）。決定は feat07 §11.7、実装メモは §13 |
+| DOC | P3 | 3 スタック構成に合わせた資料の書き直し | 実装済み、PR #11（誤りの修正と frontend の追記）。重複の整理・長い文書の分割・日本語版の同期は対象外（必要なら別に） |
 | INFRA | P3 | deploy のたびに出る差分の整理、Google のアラートの部品の型から使えない比較を外す。backend の合成マトリクスで 32 ケース中 8 ケースが合成エラー（PR-a の前から。原因は未調査） | 未着手 |
 
 ### 3.2 監視
@@ -60,10 +57,10 @@
 
 | ID | 優先度 | 内容 | 状態と次の一手 |
 |---|---|---|---|
-| FE-01 PR6 | P2 | フロントエンド用リポジトリと各クラウドへの配信（CI/CD） | 未着手。決まっていること: 新しい専用リポジトリ、各クラウドで配る（AWS は CloudFront のキャッシュ削除も）、Azure は GitHub Actions（feat05 §11）。未決: リポジトリ名、AWS・Google も GitHub Actions にそろえるか、認証方式（OIDC など）、バックエンドの Azure のパイプラインが 1 本しか作れない作り（feat05 §10）。cdktn には配信のコードはまだなく、配り先は frontend スタックの output（バケット名、CloudFront の ID、ストレージアカウント名）として出ている |
+| FE-01 PR6 | P2 | フロントエンド用リポジトリと各クラウドへの配信（CI/CD） | 方針決定（2026-12-12、feat05 §16）: リポジトリ `multipleclouds-frontend-app` の GitHub Actions で 1 回ビルドし、OIDC で 3 クラウドへ配る。cdktn が各クラウドの ID と GitHub の environment・Variables（GitHub のプロバイダー）を作る。ブランチはバックエンドと同じ。実装は未着手（§2 の 2） |
 | FE-01 残り | P3 | 公開の名前の既存ゾーン（`createZone: false`）、Azure の synth テスト、Blob の匿名読み取りを閉じる、stg・prod での `feweb` の扱い（`clouds` が環境ごとでないため `build: true` になる。feat07 §9.3） | PR6 の後か本番の構成を決めるとき |
-| API-23 | P2 | API にフロントエンドからだけ届く仕組み（API キー、署名付きヘッダー、LB・WAF での制限、OIDC など） | 未着手。今は誰でも書き込める。FE-01 PR6 と一緒に決める |
-| API-25 | P2 | WAF・レート制限 | 未着手。API-23 と一緒に。Azure の入り口は §5 |
+| API-23 | P2 | API にフロントエンドからだけ届く仕組み | 方針決定（2026-12-12、feat05 §16）: フロントエンドの入口が `/api/*` を同じクラウドの API に転送して秘密のヘッダーを付け、アプリのミドルウェアがヘッダーのない要求を 403 にする（`/`・`/healthz`・`/readyz` は除く）。値は cdktn の `.env.<env>` に 1 つ。WAF は使わない。運用者はヘッダー付きで直接呼ぶ。実装は未着手（§2 の 2） |
+| API-25 | P2 | WAF・レート制限 | 費用のため当面は使わない（API-23 は WAF なしの方式にした）。必要になったら Azure の入り口（§5）と一緒に再検討 |
 | API-26 | P2 | 本番の DB の管理者パスワード | dev は公開されているサンプルの値（了承済み）。stg・prod では必ず変える。state は作業端末だけに置く |
 | API-27 | P3 | API から DB への TLS の証明書の検証 | 今は `require`。`verify-full` と CA の配布 |
 | API-28 | P3 | 作業用 VM のセキュリティグループ | AWS の VM が 3 クラウドと Cloud SQL の範囲から全ポートを受け付ける。必要なポートだけに |
@@ -87,7 +84,7 @@
 
 ### 3.6 完了
 
-API-01〜04、API-06（プールの分離）、API-07、API-08、API-13〜19、API-21、API-22、API-24、API-29、PR #9（`cluster-setup.sh --status`・`--force`、`buildspec.yml`）、FE-01 PR1〜5、FEAT07 PR-a・PR-b、API-20a・API-20b の実装。内容は Git の履歴と各設計書。
+API-01〜04、API-06（プールの分離）、API-07、API-08、API-13〜19、API-21、API-22、API-24、API-29、PR #9（`cluster-setup.sh --status`・`--force`、`buildspec.yml`）、FE-01 PR1〜5、FEAT07 PR-a・PR-b・PR-c1（cdktn PR #10）、API-20a・API-20b の実装。内容は Git の履歴と各設計書。
 
 ## 4. 次の構築で確認すること
 
