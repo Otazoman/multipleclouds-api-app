@@ -269,7 +269,7 @@ VPN, the firewall / security group / NSG rules for port 5432 and the
 
 Each cloud's container must have these environment variables. The
 infrastructure repository sets them on the service its CI/CD deploys to
-(`config/apicontainer.ts` there), for the clouds whose database is enabled;
+(`app/src/config/shared/apicontainer.ts` there), for the clouds whose database is enabled;
 see also [.env.sample](../.env.sample):
 
 | Variable | Value |
