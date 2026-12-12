@@ -178,6 +178,12 @@ feature pull request), then stg (`dev` → `staging`), then prod (`staging`
    curl https://<endpoint>/readyz    # 200
    ```
 
+   When `ORIGIN_VERIFY_TOKEN` is set on a cloud, every request except `/`,
+   `/healthz` and `/readyz` must carry the header `X-Origin-Verify` with that
+   value, or the API answers `403`. The checks above need no header; to call
+   `/graphql` on a deployed endpoint, add it: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...`.
+   Local compose does not set the token.
+
    and a write through an API outside the primary's cloud (README, "Check
    the APIs").
 

@@ -23,6 +23,12 @@ describe("loadConfig", () => {
     });
   });
 
+  test("reads the origin header value; empty disables the check", () => {
+    expect(loadConfig(base).originVerifyToken).toBeUndefined();
+    expect(loadConfig({ ...base, ORIGIN_VERIFY_TOKEN: "" }).originVerifyToken).toBeUndefined();
+    expect(loadConfig({ ...base, ORIGIN_VERIFY_TOKEN: "abc" }).originVerifyToken).toBe("abc");
+  });
+
   test("reads the version the image was built from", () => {
     expect(loadConfig({ ...base, APP_VERSION: "0123abc" }).version).toBe("0123abc");
   });

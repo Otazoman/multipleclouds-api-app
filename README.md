@@ -220,6 +220,7 @@ from each cloud's secret store.
 | `CLOUD_ID`         | Cloud this instance runs on (`aws`, `google`, `azure`) |
 | `PORT`             | Listening port (default `8080`)                     |
 | `GRAPHIQL_ENABLED` | `true` serves GraphiQL on `/graphql` (local only)   |
+| `ORIGIN_VERIFY_TOKEN` | When set, every request except `GET /`, `/healthz` and `/readyz` must send the header `X-Origin-Verify` with this exact value, otherwise `403`. Empty: no check (default) |
 | `APP_VERSION`      | Commit of the image, returned by the health endpoints (set by the `Dockerfile`; default `unknown`) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | This cloud's database |
 | `DB_SSLMODE`       | `disable`, `require` (default) or `verify-full`     |
@@ -275,6 +276,8 @@ hand).
 | `/`, `/healthz` | Liveness (no database access)           |
 | `/readyz`  | Readiness: this cloud's database answers and has every migration in the image (`503` until `scripts/migrate.sh` has run there); the primary is not checked |
 | `/graphql` | GraphQL API                                  |
+
+Every path also works with a `/api` prefix: `/api/graphql` is `/graphql`, `/api/healthz` is `/healthz`, and `/api` is `/`. The frontends use this prefix. When `ORIGIN_VERIFY_TOKEN` is set, every path except `/`, `/healthz` and `/readyz` (with or without `/api`) needs the header `X-Origin-Verify: <token>`; otherwise the API answers `403`.
 
 Every health endpoint returns `{"status", "cloud", "version"}`; `version`
 is the commit the image was built from, to check that every cloud runs the

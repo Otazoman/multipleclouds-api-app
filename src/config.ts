@@ -25,6 +25,11 @@ export interface AppConfig {
   port: number;
   /** Serves the GraphiQL IDE on /graphql (local development only). */
   graphiql: boolean;
+  /**
+   * Value every request must carry in the X-Origin-Verify header (set by the
+   * frontend entries that forward /api/*); unset disables the check.
+   */
+  originVerifyToken?: string;
   /** This cloud's database: reads, and writes while it is the primary. */
   db: DbConfig;
   /** The other nodes' databases, by node name; writes go to the primary. */
@@ -196,6 +201,7 @@ export const loadConfig = (env: Env = process.env): AppConfig => {
     version: env.APP_VERSION || "unknown",
     port: integer(env, "PORT", DEFAULT_PORT),
     graphiql: env.GRAPHIQL_ENABLED === "true",
+    originVerifyToken: env.ORIGIN_VERIFY_TOKEN || undefined,
     db,
     peers,
     writes: {

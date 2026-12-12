@@ -279,6 +279,7 @@ see also [.env.sample](../.env.sample):
 | `DB_USER`, `DB_PASSWORD` | `app_api` and its password (from the secret store) |
 | `DB_SSLMODE` | `require`, or `verify-full` with `DB_SSL_CA_FILE` |
 | `GRAPHIQL_ENABLED` | `false` |
+| `ORIGIN_VERIFY_TOKEN` | The `ORIGIN_VERIFY_TOKEN` of the infrastructure (`.env.<env>`, from the secret store); the frontend entries send it in the `X-Origin-Verify` header. Unset: no check |
 | `PEER_NODES` | The other nodes, e.g. `google,azure` on AWS |
 | `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | For each node in `PEER_NODES`: its database address reachable from this cloud (private DNS name), and the `app_api` password (the same secret as `DB_PASSWORD`) |
 | `WRITE_ACK_PEERS` | `1` (default) |
@@ -339,6 +340,8 @@ For each cloud's endpoint:
 curl https://<endpoint>/healthz   # {"status":"ok","cloud":"<cloud>","version":"<commit>"}
 curl https://<endpoint>/readyz    # 200 when the database answers and is migrated
 ```
+
+When `ORIGIN_VERIFY_TOKEN` is set on a cloud, every request except `/`, `/healthz` and `/readyz` must carry the header `X-Origin-Verify` with that value, or the API answers `403`. The checks above need no header; to call `/graphql` on a deployed endpoint, add it: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...`. Local compose does not set the token.
 
 Then create an item on one cloud and read it from another, as in the
 README's local test, and check the API logs for `Primary: <node> (epoch N)`.
