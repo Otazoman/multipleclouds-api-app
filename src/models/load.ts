@@ -31,7 +31,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DECIMAL = /^-?\d+(\.\d+)?$/;
 const MAX_IDENTIFIER = 63; // PostgreSQL identifiers
 /** Tables in schema "app" that are not models. */
-const RESERVED_TABLES = ["write_journal"];
+const RESERVED_TABLES = ["write_journal", "users"];
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;

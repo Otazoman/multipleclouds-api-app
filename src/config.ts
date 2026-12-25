@@ -30,6 +30,12 @@ export interface AppConfig {
    * frontend entries that forward /api/*); unset disables the check.
    */
   originVerifyToken?: string;
+  /**
+   * Key that signs session cookies (SESSION_SECRET, at least 32 bytes).
+   * Unset: sessions are not checked. requireSessionSecret decides whether
+   * that is allowed.
+   */
+  sessionSecret?: string;
   /** This cloud's database: reads, and writes while it is the primary. */
   db: DbConfig;
   /** The other nodes' databases, by node name; writes go to the primary. */
@@ -72,6 +78,7 @@ const DEFAULT_PRIMARY_REFRESH_MS = 5000;
 const DEFAULT_JOURNAL_RETENTION_DAYS = 30;
 const DEFAULT_MAX_SLOT_WAL_BYTES = 1024 * 1024 * 1024; // 1 GiB
 const DEFAULT_MAX_RECEIVE_DELAY_MINUTES = 10;
+const MIN_SESSION_SECRET_BYTES = 32;
 
 type Env = Record<string, string | undefined>;
 
@@ -155,6 +162,14 @@ export const loadConfig = (env: Env = process.env): AppConfig => {
     );
   }
 
+  // The value is never part of an error message.
+  const sessionSecret = env.SESSION_SECRET || undefined;
+  if (sessionSecret !== undefined && Buffer.byteLength(sessionSecret, "utf8") < MIN_SESSION_SECRET_BYTES) {
+    throw new Error(
+      `Environment variable SESSION_SECRET must be at least ${MIN_SESSION_SECRET_BYTES} bytes`,
+    );
+  }
+
   const sslMode = sslModeOf(env, "DB_SSLMODE", "require");
   const caFile = env.DB_SSL_CA_FILE;
   const db: DbConfig = {
@@ -202,6 +217,7 @@ export const loadConfig = (env: Env = process.env): AppConfig => {
     port: integer(env, "PORT", DEFAULT_PORT),
     graphiql: env.GRAPHIQL_ENABLED === "true",
     originVerifyToken: env.ORIGIN_VERIFY_TOKEN || undefined,
+    sessionSecret,
     db,
     peers,
     writes: {
@@ -231,4 +247,26 @@ export const loadConfig = (env: Env = process.env): AppConfig => {
       ),
     },
   };
+};
+
+/**
+ * Called by the API entry point only (src/index.ts). Without SESSION_SECRET
+ * the API does not start, unless GRAPHIQL_ENABLED=true (local development),
+ * where sessions are not checked and /auth/* is not served.
+ */
+export const requireSessionSecret = (
+  config: Pick<AppConfig, "sessionSecret" | "graphiql">,
+): void => {
+  if (config.sessionSecret !== undefined) {
+    return;
+  }
+  if (config.graphiql) {
+    console.warn(
+      "SESSION_SECRET is not set: sessions are not checked and /auth/* is not served (GRAPHIQL_ENABLED=true, local development only)",
+    );
+    return;
+  }
+  throw new Error(
+    "Environment variable SESSION_SECRET is required (at least 32 bytes); see docs/books-app.md, section 6.9",
+  );
 };

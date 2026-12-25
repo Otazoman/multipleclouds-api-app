@@ -46,7 +46,9 @@
 | --- | --- |
 | `src/index.ts` | 設定の読み込み、ノードごとのコネクションプールの作成、サーバーの起動、`SIGTERM` / `SIGINT` での正常終了 |
 | `src/config.ts` | 環境変数の読み込みと検証。設定に誤りがあるコンテナは起動時に失敗する |
-| `src/server.ts` | HTTP サーバー：`/`・`/healthz`（liveness）、`/readyz`（自クラウドの DB の readiness。マイグレーションの適用を含む）、`/graphql`。`/api` で始まるパスも同じに扱い、`ORIGIN_VERIFY_TOKEN` が設定されていると、ヘルスチェック以外のパスに `X-Origin-Verify` ヘッダーを要求 |
+| `src/server.ts` | HTTP サーバー：`/`・`/healthz`（liveness）、`/readyz`（自クラウドの DB の readiness。マイグレーションの適用を含む）、`/graphql`。`/api` で始まるパスも同じに扱い、`ORIGIN_VERIFY_TOKEN` が設定されていると、ヘルスチェック以外のパスに `X-Origin-Verify` ヘッダーを要求。`SESSION_SECRET` が設定されていると、`/auth/*` を提供し、ヘルスチェック以外のほかのパスにセッションを要求 |
+| `src/auth/` | ログインとセッション：`password.ts`（scrypt のハッシュ）、`session.ts`（署名つき Cookie）、`users.ts`（`app.users` の読み取り）、`login.ts`（`/auth/*` とセッションの確認） |
+| `src/hash-password.ts` | `npm run -s hash-password`：パスワードを尋ね、そのハッシュを表示する。`scripts/user-set.sh` に渡す |
 | `src/cluster.ts` | 書き込みの経路：プライマリの特定（`ClusterState`）、プライマリでのトランザクション実行、変更履歴への記録、冪等キーの処理、確認待ち（`PrimaryWriter`） |
 | `models/*.yaml` | モデル定義。テーブルごとに1つ（[models.ja.md](models.ja.md)） |
 | `src/models/` | 定義の読み込みと検証（`load.ts`）、DDL とスナップショットとの差分（`ddl.ts`） |
@@ -136,6 +138,8 @@ INSERT INTO app.write_journal …; COMMIT;
 - **保持期間。** 毎日のジョブ（`src/prune.ts`。各クラウドのスケジュール実行）が、プライマリ上で古い行を
   削除します（既定 30 日。手動では `scripts/journal-prune.sh`）。
   これが冪等キーの有効期間にもなります。
+- **行為者。** 各行には、書き込みを送ったセッションの利用者の ID が入ります（`actor`。ログイン導入前の書き込みは NULL）。
+  別の利用者が使ったキーは、ほかの引数で使われたキーと同じく拒否します。
 
 ### 切り替え
 
@@ -177,12 +181,24 @@ DDL はレプリケーションされません。各マイグレーションは 
 `ops.replication_health()` を使用）が確認します。非アクティブ・消失したスロット、上限を超えて保持される WAL、
 無効または受信が止まったサブスクリプションがあると失敗します（[operations.ja.md](operations.ja.md#レプリケーションの確認ジョブ)）。
 
+## 認証
+
+- **パスワード** は scrypt のハッシュで保存します（`src/auth/password.ts`。
+  [books-app.ja.md](books-app.ja.md#64-パスワード)）。書き込むのは `scripts/user-set.sh` だけで、primary でだけ行います。
+- **セッション** は署名つきの Cookie です（`SESSION_SECRET` による HMAC-SHA256）。サーバーはセッションの表を持ちません。
+  リクエストごとに、このクラウドのデータベースから `disabled` も読みます。そのため、無効にした利用者は、変更がそのクラウドに
+  複製された後で拒否されます（`src/auth/login.ts`）。
+- **行為者。** セッションの利用者の ID はリクエストのコンテキストを通って、すべての書き込みに渡されます。
+  `PrimaryWriter` がそれをジャーナルに記録します（`WriteMeta.actor`）。
+
+API の詳細は [books-app.ja.md](books-app.ja.md#6-利用者とログイン) を見てください。
+
 ## データベースのロール
 
 | ロール | 作成元 | 用途 |
 | --- | --- | --- |
 | 管理者 | クラウド（インフラのリポジトリ） | マイグレーション、レプリケーションの設定、切り替え |
-| `app_api` | `scripts/api-role-setup.sh` | API の接続用。スキーマ `app` に `SELECT, INSERT, UPDATE, DELETE`。`ops` は関数の `EXECUTE` のみ |
+| `app_api` | `scripts/api-role-setup.sh` | API の接続用。スキーマ `app` に `SELECT, INSERT, UPDATE, DELETE`（`app.users` は `SELECT` のみ）。`ops` は関数の `EXECUTE` のみ |
 | `app_repl` | `scripts/replication-setup.sh` | 他ノードのサブスクリプションが接続に使う |
 
 `ops` の関数は `SECURITY DEFINER` です。API のロールは、`ops` のテーブルやレプリケーションの

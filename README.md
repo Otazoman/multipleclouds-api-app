@@ -22,7 +22,7 @@ databases replicate to each other with bidirectional logical replication.
 - [Getting started](docs/getting-started.md) — first deployment to the clouds
 - [Operations](docs/operations.md) — migrations, releases (branches per environment), replication monitoring, outages, adding / removing nodes, passwords
 - [Architecture](docs/architecture.md) — components, data model, write routing, replication
-- [Books app sample](docs/books-app.md) — books CRUD and lending (implemented); login and protection (design)
+- [Books app sample](docs/books-app.md) — books CRUD and lending, users and login (implemented); protection (design)
 
 ## Repository layout
 
@@ -161,6 +161,28 @@ Expected behaviour to check:
 - Writes sent to any API succeed; they run on the primary (`aws`).
 - An update or delete with an old `version` fails with `VERSION_CONFLICT`.
 
+Login is off by default here: GraphiQL works without it. To try the books app
+with login, start the APIs with a session key (at least 32 bytes), then create
+a user with a password (the hash goes to `user-set.sh` on standard input):
+
+```bash
+LOCAL_SESSION_SECRET=$(openssl rand -hex 32) docker compose up -d
+printf '%s\n' 'local-example-password' | npm run -s hash-password \
+  | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
+```
+
+Log in, then send the cookie back. Curl does not send `Secure` cookies over
+plain HTTP, so copy the `__Host-session` value from the `Set-Cookie` header:
+
+```bash
+curl -si -H 'content-type: application/json' \
+  -d '{"email":"user@example.com","password":"local-example-password"}' localhost:8081/auth/login
+curl -s -H 'cookie: __Host-session=<value>' -H 'content-type: application/json' \
+  -d '{"query":"{ books { id title } }"}' localhost:8081/graphql
+```
+
+Without the cookie, `/graphql` answers `401`. Details: [books-app.md](docs/books-app.md#6-users-and-login).
+
 ### 4. Try a switchover
 
 Planned (the primary is up):
@@ -237,6 +259,7 @@ from each cloud's secret store.
 | `JOURNAL_RETENTION_DAYS` | Journal pruning job (`node dist/prune.js`) only: days the write journal keeps a write and its idempotency key (default `30`) |
 | `REPLICATION_MAX_SLOT_WAL_BYTES` | Replication check job (`node dist/replication-check.js`) only: WAL kept for one subscriber before the check fails (default `1073741824`, 1 GiB) |
 | `REPLICATION_MAX_RECEIVE_DELAY_MINUTES` | Replication check job only: minutes without a message from a publisher before the check fails (default `10`) |
+| `SESSION_SECRET`   | Key that signs session cookies: at least 32 bytes, the same in every cloud. Without it the API does not start, unless `GRAPHIQL_ENABLED=true` (sessions are then not checked and `/auth/*` is not served). The job scripts do not need it. Changing it signs everyone out |
 
 ## Errors
 
@@ -245,6 +268,9 @@ with (`extensions.code`):
 
 | Code | Meaning | Client action |
 | --- | --- | --- |
+| `UNAUTHENTICATED` | `/graphql` or `/auth/me`: no valid session, the session expired, or the user is disabled | Log in again |
+| `INVALID_CREDENTIALS` | `/auth/login`: wrong email or password, or a disabled user. The message does not say which | Show the message; do not say which part was wrong |
+| `BAD_USER_INPUT` | `/auth/login`: the body is not JSON with string `email` and `password` (`400`) | Fix the request |
 | `PRIMARY_UNAVAILABLE` | No primary is known, it is unreachable, or it just changed. Nothing was written | Retry after a short wait |
 | `COMMIT_UNCONFIRMED` | The write was sent to the primary, but whether it was committed and copied to another cloud is unknown | Retry with the same `idempotencyKey`, or read to check before retrying |
 | `IDEMPOTENCY_KEY_REUSED` | The `idempotencyKey` was already used for a different write | Use a new key per write |
@@ -276,9 +302,14 @@ hand).
 | ---------- | -------------------------------------------- |
 | `/`, `/healthz` | Liveness (no database access)           |
 | `/readyz`  | Readiness: this cloud's database answers and has every migration in the image (`503` until `scripts/migrate.sh` has run there); the primary is not checked |
-| `/graphql` | GraphQL API                                  |
+| `/graphql` | GraphQL API (with `SESSION_SECRET`: `POST` only, and a session is needed) |
+| `/auth/login` | `POST` JSON `{email, password}`: `200` with `user` and the session cookie, or `401` `INVALID_CREDENTIALS` |
+| `/auth/logout` | `POST`: `204`, clears the cookie |
+| `/auth/me` | `GET`: `200` with `user` for a valid session, or `401` `UNAUTHENTICATED` |
 
 Every path also works with a `/api` prefix: `/api/graphql` is `/graphql`, `/api/healthz` is `/healthz`, and `/api` is `/`. The frontends use this prefix. When `ORIGIN_VERIFY_TOKEN` is set, every path except `/`, `/healthz` and `/readyz` (with or without `/api`) needs the header `X-Origin-Verify: <token>`; otherwise the API answers `403`.
+
+With `SESSION_SECRET`, every other path needs a session too (`401` without one, `404` with one). Other methods on `/graphql` get `405`. Login is limited to 4 KB of JSON (`413` above that, `415` for another content type). See [books-app.md](docs/books-app.md#6-users-and-login).
 
 Every health endpoint returns `{"status", "cloud", "version"}`; `version`
 is the commit the image was built from, to check that every cloud runs the

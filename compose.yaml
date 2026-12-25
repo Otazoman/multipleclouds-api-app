@@ -25,6 +25,9 @@ x-api: &api
     DB_PASSWORD: ${LOCAL_API_PASSWORD:-local-api}
     DB_SSLMODE: disable
     GRAPHIQL_ENABLED: "true"
+    # Empty by default: GraphiQL works without login. Set LOCAL_SESSION_SECRET
+    # (at least 32 bytes) to turn on login, e.g. LOCAL_SESSION_SECRET=... docker compose up -d
+    SESSION_SECRET: ${LOCAL_SESSION_SECRET:-}
     # The other nodes (writes go to the primary; scripts/switchover.sh).
     # Each API reads only the DB_<NODE>_* of the nodes in its PEER_NODES.
     DB_AWS_HOST: pg-aws

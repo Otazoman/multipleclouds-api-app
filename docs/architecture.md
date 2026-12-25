@@ -51,7 +51,9 @@ the others are reset and copied from it ([operations.md](operations.md),
 | --- | --- |
 | `src/index.ts` | Loads the configuration, creates one connection pool per node, starts the server, closes cleanly on `SIGTERM` / `SIGINT` |
 | `src/config.ts` | Reads and validates environment variables; a misconfigured container fails at startup |
-| `src/server.ts` | HTTP server: `/`, `/healthz` (liveness), `/readyz` (readiness of this cloud's database, including its migrations), `/graphql`; the `/api` prefix is accepted for every path; with `ORIGIN_VERIFY_TOKEN` set, every path except the health endpoints requires the `X-Origin-Verify` header |
+| `src/server.ts` | HTTP server: `/`, `/healthz` (liveness), `/readyz` (readiness of this cloud's database, including its migrations), `/graphql`; the `/api` prefix is accepted for every path; with `ORIGIN_VERIFY_TOKEN` set, every path except the health endpoints requires the `X-Origin-Verify` header; with `SESSION_SECRET` set, `/auth/*` is served and every other path needs a session |
+| `src/auth/` | Login and sessions: `password.ts` (scrypt hashes), `session.ts` (signed cookie), `users.ts` (reads `app.users`), `login.ts` (`/auth/*` and the session check) |
+| `src/hash-password.ts` | `npm run -s hash-password`: asks for a password and prints its hash, for `scripts/user-set.sh` |
 | `src/cluster.ts` | Write routing: finds the primary (`ClusterState`), runs write transactions on it, records them in the journal, handles idempotency keys and waits for the confirmation (`PrimaryWriter`) |
 | `models/*.yaml` | Model definitions, one per table ([models.md](models.md)) |
 | `src/models/` | Reading and validating the definitions (`load.ts`); DDL and the snapshot diff (`ddl.ts`) |
@@ -153,6 +155,9 @@ replicated, it moves with the data during a switchover.
 - **Retention.** A daily job (`src/prune.ts`, scheduled on each cloud)
   deletes old rows on the primary (30 days by default; `scripts/journal-prune.sh`
   by hand), which is also how long keys work.
+- **Actor.** Each row records the user id of the session that sent the write
+  (`actor`, NULL for writes made before logins existed). A key used by
+  another user is refused like a key used for other arguments.
 
 ### Switchover
 
@@ -204,12 +209,27 @@ Each node's slots and subscriptions are checked by a scheduled job
 subscription that is disabled or has stopped receiving
 ([operations.md](operations.md#replication-check-job)).
 
+## Authentication
+
+- **Passwords** are stored as scrypt hashes (`src/auth/password.ts`,
+  [books-app.md](books-app.md#64-passwords)). Only `scripts/user-set.sh`
+  writes them, on the primary.
+- **Sessions** are signed cookies (HMAC-SHA256 with `SESSION_SECRET`). The
+  server keeps no session table. A request also reads `disabled` from this
+  cloud's database, so a disabled user is refused once the change has
+  replicated there (`src/auth/login.ts`).
+- **Actor.** The session's user id is passed through the request context to
+  every write, so `PrimaryWriter` records it in the journal
+  (`WriteMeta.actor`).
+
+Details and the endpoints: [books-app.md](books-app.md#6-users-and-login).
+
 ## Database roles
 
 | Role | Created by | Purpose |
 | --- | --- | --- |
 | admin | the cloud (infrastructure repository) | Runs migrations, replication setup and switchovers |
-| `app_api` | `scripts/api-role-setup.sh` | The API's connection: `SELECT, INSERT, UPDATE, DELETE` on schema `app`; `EXECUTE` on the `ops` functions only |
+| `app_api` | `scripts/api-role-setup.sh` | The API's connection: `SELECT, INSERT, UPDATE, DELETE` on schema `app`, except `app.users` (`SELECT` only); `EXECUTE` on the `ops` functions only |
 | `app_repl` | `scripts/replication-setup.sh` | Used by the other nodes' subscriptions |
 
 The `ops` functions are `SECURITY DEFINER`: the API role needs no access to

@@ -22,7 +22,7 @@ AWS・Google Cloud・Azure に **アクティブ/アクティブ** でデプロ�
 - [はじめに](docs/getting-started.ja.md) — クラウドへの初回デプロイ
 - [運用](docs/operations.ja.md) — マイグレーション、リリース（環境ごとのブランチ）、レプリケーションの監視、障害対応、ノードの追加・削除、パスワード
 - [アーキテクチャ](docs/architecture.ja.md) — コンポーネント、データモデル、書き込みの経路、レプリケーション
-- [書籍管理アプリのサンプル](docs/books-app.ja.md) — 書籍の CRUD と貸し出し（実装済み）、ログインと保護（設計）
+- [書籍管理アプリのサンプル](docs/books-app.ja.md) — 書籍の CRUD と貸し出し、利用者とログイン（実装済み）、保護（設計）
 
 ## リポジトリの構成
 
@@ -157,6 +157,28 @@ curl -s localhost:8082/graphql -H 'content-type: application/json' \
 - どの API に送った書き込みも成功する（プライマリ `aws` で実行される）
 - 古い `version` を指定した更新・削除は `VERSION_CONFLICT` で失敗する
 
+ローカルでは、既定でログインは無効です（GraphiQL はログインなしで使えます）。
+ログインを試すには、セッションの鍵（32 バイト以上）つきで API を起動し、利用者を作ります。
+パスワードのハッシュは、標準入力で `user-set.sh` に渡します：
+
+```bash
+LOCAL_SESSION_SECRET=$(openssl rand -hex 32) docker compose up -d
+printf '%s\n' 'local-example-password' | npm run -s hash-password \
+  | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
+```
+
+ログインしたら、Cookie を送り返します。curl は平文の HTTP では `Secure` の Cookie を送らないので、
+`Set-Cookie` ヘッダーの `__Host-session` の値を手でコピーします：
+
+```bash
+curl -si -H 'content-type: application/json' \
+  -d '{"email":"user@example.com","password":"local-example-password"}' localhost:8081/auth/login
+curl -s -H 'cookie: __Host-session=<値>' -H 'content-type: application/json' \
+  -d '{"query":"{ books { id title } }"}' localhost:8081/graphql
+```
+
+Cookie がないと `/graphql` は `401` を返します。詳しくは [books-app.ja.md](docs/books-app.ja.md#6-利用者とログイン) を見てください。
+
 ### 4. 切り替えを試す
 
 計画的な切り替え（プライマリが稼働中）：
@@ -215,6 +237,7 @@ API は環境変数から設定を読みます（`src/config.ts`）。[.env.samp
 | `CLOUD_ID`         | このインスタンスが動くクラウド（`aws`、`google`、`azure`） |
 | `PORT`             | 待ち受けポート（既定 `8080`）                       |
 | `GRAPHIQL_ENABLED` | `true` で `/graphql` に GraphiQL を提供（ローカル専用） |
+| `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上。どのクラウドでも同じ値にします。設定がないと API は起動しません（`GRAPHIQL_ENABLED=true` のときを除く。その場合はセッションを確認せず、`/auth/*` も提供しません）。ジョブのスクリプトには不要です。変更すると全員がログアウトします |
 | `ORIGIN_VERIFY_TOKEN` | 設定すると、`GET /`・`/healthz`・`/readyz` 以外のすべてのリクエストに、この値と同じ `X-Origin-Verify` ヘッダーが必要です。ない場合は `403` を返します。空なら確認しません（既定） |
 | `APP_VERSION`      | イメージのコミット。ヘルスチェックの応答に含める（`Dockerfile` が設定。既定 `unknown`） |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | 自クラウドのデータベース |
@@ -241,7 +264,10 @@ API は環境変数から設定を読みます（`src/config.ts`）。[.env.samp
 | --- | --- | --- |
 | `PRIMARY_UNAVAILABLE` | プライマリが不明・接続できない・切り替わった直後。何も書き込まれていない | 少し待って再送 |
 | `COMMIT_UNCONFIRMED` | プライマリに送ったが、コミットされたか・他クラウドに複製されたかが不明 | 同じ `idempotencyKey` で再送するか、再送の前に読み取りで確認 |
-| `IDEMPOTENCY_KEY_REUSED` | その `idempotencyKey` は別の書き込みに使用済み | 書き込みごとに新しいキーを使う |
+| `IDEMPOTENCY_KEY_REUSED` | その `idempotencyKey` は別の書き込みに使用済み、または別の利用者が使用済み | 書き込みごとに新しいキーを使う |
+| `UNAUTHENTICATED` | `/graphql`・`/auth/me`：有効なセッションがない（未ログイン、期限切れ、利用者が無効） | ログインし直す |
+| `INVALID_CREDENTIALS` | `/auth/login`：メールアドレスかパスワードが違う、または無効な利用者。どちらかは言わない | メッセージを出す |
+| `BAD_USER_INPUT` | `/auth/login`：本文が、文字列の `email` と `password` を持つ JSON ではない（`400`） | リクエストを直す |
 | `CONSTRAINT_VIOLATION` | 一意制約または外部キーが書き込みを拒否した | 入力を直す |
 | `TOO_MANY_ROWS` | 条件指定の更新・削除の対象が `maxRows` を超えた。何も書き込まれていない | `where` を絞る |
 | `QUERY_TIMEOUT` | 名前付きクエリが `timeoutMs` を超えた | パラメータを絞る |
@@ -268,9 +294,14 @@ mutation {
 | ---------- | -------------------------------------------- |
 | `/`, `/healthz` | liveness（データベースにアクセスしない）|
 | `/readyz`  | readiness：自クラウドのデータベースが応答し、イメージに含まれるマイグレーションがすべて適用済み（そのノードで `scripts/migrate.sh` を実行するまで `503`）。プライマリは確認しない |
-| `/graphql` | GraphQL API                                  |
+| `/graphql` | GraphQL API（`SESSION_SECRET` があるときは `POST` だけで、セッションが必要） |
+| `/auth/login` | `POST` で JSON `{email, password}`。`200` と `user`、セッションの Cookie。失敗は `401` `INVALID_CREDENTIALS` |
+| `/auth/logout` | `POST`。`204`、Cookie を消す |
+| `/auth/me` | `GET`。有効なセッションなら `200` と `user`。ないなら `401` `UNAUTHENTICATED` |
 
 すべてのパスは `/api` を付けても同じように使えます（`/api/graphql` は `/graphql`、`/api/healthz` は `/healthz`、`/api` は `/`）。フロントエンドはこの接頭辞を使います。`ORIGIN_VERIFY_TOKEN` を設定すると、`/`・`/healthz`・`/readyz`（`/api` を付けた場合も含む）以外のパスには `X-Origin-Verify: <token>` ヘッダーが必要です。ない場合は `403` を返します。
+
+`SESSION_SECRET` があるときは、ほかのパスもセッションが必要です（なければ `401`、あれば `404`）。`/graphql` は、`POST` 以外のメソッドに `405` を返します。ログインの本文は 4 KB までです（超えると `413`）。ほかの Content-Type は `415` です。詳しくは [books-app.ja.md](docs/books-app.ja.md#6-利用者とログイン) を見てください。
 
 ヘルスチェックはどれも `{"status", "cloud", "version"}` を返します。`version` はイメージのビルド元の
 コミットで、すべてのクラウドで同じ版が動いているかの確認に使います。

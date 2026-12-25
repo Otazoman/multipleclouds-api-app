@@ -439,6 +439,13 @@ DAYS=30 scripts/journal-prune.sh
 
 保持期間は冪等キーの有効期間でもあります。クライアントが再送する可能性のある期間より長くしてください。
 
+各行には、書き込みを送った利用者（`app.users` の ID。ログイン導入前は NULL）が `actor` として入ります。API は返しません。
+誰が本を変更したかは、次のように確認できます：
+
+```sql
+SELECT committed_at, operation, actor, args FROM app.write_journal ORDER BY committed_at DESC LIMIT 20;
+```
+
 ## ノードの追加
 
 1. `replication/nodes.env` の `NODES` にノードを追加し、`NODE_<N>_*` を設定します。
@@ -525,7 +532,7 @@ DAYS=30 scripts/journal-prune.sh
    -- パブリケーションは TRUNCATE を公開しないが、パブリケーションも削除して
    -- このノードから他ノードに何も届かないようにする（replication-setup.sh が作り直す）
    DROP PUBLICATION IF EXISTS mc_pub;
-   TRUNCATE app.items, app.books, app.write_journal;   -- スキーマ "app" のすべてのテーブル
+   TRUNCATE app.items, app.books, app.write_journal, app.users;   -- スキーマ "app" のすべてのテーブル
    ```
 
    その後、他ノード向けのスロットを、レプリケーションのロールで削除します（「ノードの削除」と同じ。使っていた
@@ -553,6 +560,36 @@ DAYS=30 scripts/journal-prune.sh
   すべての `NODE_<N>_REPL_PASSWORD` に設定して、`scripts/replication-setup.sh` を実行します。ロールのパスワードを更新し、それを使うサブスクリプションの接続文字列も更新します。
   この2つの間は該当するサブスクリプションが再接続できないため、他に確認できるノードがなければ
   書き込みが `COMMIT_UNCONFIRMED` になることがあります。
+
+## 利用者とログイン
+
+利用者は、メールアドレスとパスワードで API にログインします（[books-app.ja.md](books-app.ja.md#6-利用者とログイン)）。
+利用者の管理は、スクリプト用ホストから、primary に対して `scripts/user-set.sh` で行います。ハッシュは同じマシンで作ります。
+パスワードは表示せずに尋ねられ、コマンドラインには載りません：
+
+```bash
+npm run -s hash-password | scripts/user-set.sh add user@example.com "Example User"
+npm run -s hash-password | scripts/user-set.sh update user@example.com "Example User"   # 新しいパスワード
+scripts/user-set.sh disable user@example.com    # その利用者はログインもセッションの利用もできなくなる
+scripts/user-set.sh enable user@example.com     # disable を元に戻す
+```
+
+- `add` は、メールアドレスがすでにあると失敗します。`update`、`disable`、`enable` は、ないと失敗します。`disable` と `enable` は繰り返せます。
+- スクリプトは、別のノードが変更を受け取るまで（最長 5 秒）待ちます。受け取らなければ警告します。警告が出たら `scripts/replication-status.sh` で確認してください。
+- `update` をしても、その利用者の既存のセッションは切れません。期限（8 時間）まで使えます。パスワードが漏れたおそれがあるときは、
+  先に `disable` を実行し、8 時間たってから `enable` を実行してください。
+- 無効にした利用者の既存のセッションは、変更がそのクラウドに複製されると使えなくなります。
+
+**マイグレーションの後の順番：** `scripts/migrate.sh`（`app.users` を作る）、次に `scripts/api-role-setup.sh`
+（API のロールは `app.users` を読めますが、書けません）、次に `scripts/replication-setup.sh`（表を複製に加える）。
+`api-role-setup.sh` を実行するまでは、既定の権限により API のロールは `app.users` に書けます。権限を変えたら
+`api-role-setup.sh` を再実行してください。権限の付与と取り消しは同じトランザクションで行われます。
+
+### SESSION_SECRET の変更
+
+鍵は、すべてのセッションに署名します。変更すると全員がログアウトします。古い鍵で署名したセッションは、新しい鍵の
+クラウドでは使えず、逆も同じです。そのため、3 つのクラウドすべてに同じ新しい値を設定し（各クラウドのシークレットストア）、
+すべての API を間を空けずに順に再起動してください。値は 32 バイト以上にします。このリポジトリのファイルや、ログに書き込んではいけません。
 
 ## ローカル環境のリセット
 

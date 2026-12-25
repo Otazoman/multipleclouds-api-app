@@ -132,8 +132,8 @@ describe("PrimaryWriter", () => {
     expect(queries).toEqual([
       "BEGIN; SELECT ops.assert_primary(3)",
       "UPDATE x",
-      "INSERT INTO app.write_journal (epoch, node, operation, args, result, idempotency_key) " +
-        `VALUES (3, 'azure', 'op', '{"a":1}'::jsonb, '"done"'::jsonb, NULL); ` +
+      "INSERT INTO app.write_journal (epoch, node, operation, args, result, idempotency_key, actor) " +
+        `VALUES (3, 'azure', 'op', '{"a":1}'::jsonb, '"done"'::jsonb, NULL, NULL); ` +
         "COMMIT; SELECT ops.wait_for_peers(1, 3000) AS confirmed",
     ]);
     expect(released).toEqual([false]);
@@ -151,7 +151,7 @@ describe("PrimaryWriter", () => {
     ).resolves.toEqual({ revived: "first" });
     expect(ran).toBe(false);
     expect(queries).toEqual([
-      "BEGIN; SELECT ops.assert_primary(3); SELECT operation, args, result FROM app.write_journal WHERE idempotency_key = 'k''1'",
+      "BEGIN; SELECT ops.assert_primary(3); SELECT operation, args, result, actor FROM app.write_journal WHERE idempotency_key = 'k''1'",
       "ROLLBACK; SELECT ops.wait_for_peers(1, 3000) AS confirmed",
     ]);
   });
@@ -208,6 +208,34 @@ describe("PrimaryWriter", () => {
     await expect(
       writer.transaction(meta({ idempotencyKey: "k" }), async () => "mine"),
     ).resolves.toEqual({ revived: "theirs" });
+  });
+
+  test("records the actor in the journal, in the same transaction", async () => {
+    const { writer, queries } = await setup(healthy());
+    const user = "0b8f6c2e-3d4a-4f5b-9c6d-7e8f9a0b1c2d";
+    await writer.transaction(meta({ actor: user, idempotencyKey: "k" }), async () => "done");
+    expect(queries[queries.length - 1]).toContain(
+      "idempotency_key, actor) VALUES (3, 'azure', 'op', '{\"a\":1}'::jsonb, '\"done\"'::jsonb, 'k', '" + user + "'); COMMIT",
+    );
+  });
+
+  test("a key used by another user is refused, with the same arguments", async () => {
+    const { writer } = await setup(
+      healthy(true, [{ operation: "op", args: { a: 1 }, result: "first", actor: "11111111-1111-4111-8111-111111111111" }]),
+    );
+    await expect(
+      code(writer.transaction(meta({ idempotencyKey: "k", actor: "22222222-2222-4222-8222-222222222222" }), async () => undefined)),
+    ).resolves.toBe(WRITE_ERROR_CODES.idempotencyKeyReused);
+  });
+
+  test("the same user replays the stored result of a key", async () => {
+    const user = "11111111-1111-4111-8111-111111111111";
+    const { writer } = await setup(
+      healthy(true, [{ operation: "op", args: { a: 1 }, result: "first", actor: user }]),
+    );
+    await expect(
+      writer.transaction(meta({ idempotencyKey: "k", actor: user }), async () => undefined),
+    ).resolves.toEqual({ revived: "first" });
   });
 
   test("does not wait when no confirmation is required", async () => {

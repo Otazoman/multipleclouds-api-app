@@ -5,9 +5,12 @@
 # write-routing functions in schema "ops" (migrations/0002_cluster_state.sql)
 # on the readiness function (migrations/0004_migration_status.sql), and on the
 # replication health function (migrations/0005_replication_health.sql).
+# app.users is read-only for the API role (docs/books-app.md, section 6.1):
+# the grants and the revoke run in one transaction, so there is no moment
+# with write access, also when run again.
 # Safe to run again; the password is reset to NODE_<N>_API_PASSWORD each time.
 #
-# Run scripts/migrate.sh first: the functions must exist.
+# Run scripts/migrate.sh first: the functions and app.users must exist.
 #
 # Usage: scripts/api-role-setup.sh [node ...]
 
@@ -24,6 +27,7 @@ for node in "${targets[@]}"; do
   API_PASSWORD="$(require_node_var "$node" API_PASSWORD)" \
     psql_admin "$node" -v api_user="$(require_node_var "$node" API_USER)" <<'SQL'
 \getenv api_password API_PASSWORD
+BEGIN;
 SELECT format('CREATE ROLE %I LOGIN', :'api_user')
  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'api_user') \gexec
 SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'api_user', :'api_password') \gexec
@@ -34,5 +38,8 @@ SELECT format('ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT, INSERT, UPDA
 -- Write routing and readiness: functions only, no access to the ops tables.
 SELECT format('GRANT USAGE ON SCHEMA ops TO %I', :'api_user') \gexec
 SELECT format('GRANT EXECUTE ON FUNCTION ops.get_cluster_state(), ops.assert_primary(bigint), ops.wait_for_peers(integer, integer), ops.missing_migrations(text[]), ops.replication_health() TO %I', :'api_user') \gexec
+-- Users are written by scripts/user-set.sh (as the admin) only.
+SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON app.users FROM %I', :'api_user') \gexec
+COMMIT;
 SQL
 done
