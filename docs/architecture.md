@@ -233,7 +233,9 @@ Each cloud builds the same `Dockerfile` with its own CI/CD:
 | Google Cloud | `cloudbuild.yaml` (Cloud Build) | Cloud Run |
 | Azure | `azure-pipelines.yml` (Azure Pipelines) | Container Apps |
 
-The build stage runs `npm test`, so a failing test (including a missing
+The build stage first checks the production dependencies for known
+vulnerabilities (`npm audit`; `docs/operations.md`, "Vulnerability check").
+It then runs `npm test`, so a failing test (including a missing
 migration or an outdated `generated/schema.graphql`) stops the build before
 any cloud deploys it. The pipelines pass the commit as `APP_VERSION`, which
 the health endpoints return. A new version becomes ready (`/readyz`) only

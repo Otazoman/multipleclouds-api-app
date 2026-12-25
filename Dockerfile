@@ -2,13 +2,17 @@
 # (buildspec.yml / cloudbuild.yaml / azure-pipelines.yml).
 # NODE_IMAGE lets a build use a mirror of the same image
 # (e.g. public.ecr.aws/docker/library/node on AWS).
+# AUDIT_LEVEL is the lowest severity of a known vulnerability in the production
+# dependencies that stops the build (docs/operations.md, "Vulnerability check").
 # APP_VERSION is the commit being built, returned by the health endpoints.
 ARG NODE_IMAGE=node:24-bookworm-slim
 
 FROM ${NODE_IMAGE} AS build
+ARG AUDIT_LEVEL=high
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
+RUN npm audit --omit=dev --audit-level=${AUDIT_LEVEL}
 COPY tsconfig.json tsconfig.build.json jest.config.js ./
 COPY src ./src
 COPY models ./models
