@@ -1,6 +1,52 @@
 {
   "version": 1,
   "tables": {
+    "books": {
+      "columns": [
+        {
+          "column": "title",
+          "type": "string",
+          "required": true,
+          "unique": false,
+          "maxLength": 200
+        },
+        {
+          "column": "author",
+          "type": "string",
+          "required": false,
+          "unique": false,
+          "maxLength": 200
+        },
+        {
+          "column": "isbn",
+          "type": "string",
+          "required": false,
+          "unique": false,
+          "maxLength": 20
+        },
+        {
+          "column": "note",
+          "type": "string",
+          "required": false,
+          "unique": false,
+          "maxLength": 1000
+        },
+        {
+          "column": "borrower_name",
+          "type": "string",
+          "required": false,
+          "unique": false,
+          "maxLength": 100
+        },
+        {
+          "column": "due_on",
+          "type": "date",
+          "required": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
     "items": {
       "columns": [
         {
