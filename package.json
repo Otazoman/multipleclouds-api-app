@@ -10,7 +10,8 @@
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit -p .",
     "test": "jest",
-    "generate": "npm run build && node dist/generate.js"
+    "generate": "npm run build && node dist/generate.js",
+    "hash-password": "npm run build && node dist/hash-password.js"
   },
   "engines": {
     "node": ">=24.0"

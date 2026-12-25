@@ -522,6 +522,14 @@ DAYS=30 scripts/journal-prune.sh
 The retention is also how long idempotency keys work: choose it longer
 than any client may retry.
 
+Each row also records the user who sent the write (`actor`, a user id from
+`app.users`; NULL before logins existed). The API does not return it. To see
+who changed a book:
+
+```sql
+SELECT committed_at, operation, actor, args FROM app.write_journal ORDER BY committed_at DESC LIMIT 20;
+```
+
 ## Adding a node
 
 1. Add the node to `NODES` and its `NODE_<N>_*` settings in
@@ -618,7 +626,7 @@ subscriptions. Reset it, then add it as a new node.
    -- sure nothing from this node reaches another node (replication-setup.sh
    -- recreates it).
    DROP PUBLICATION IF EXISTS mc_pub;
-   TRUNCATE app.items, app.books, app.write_journal;   -- every table in schema "app"
+   TRUNCATE app.items, app.books, app.write_journal, app.users;   -- every table in schema "app"
    ```
 
    Then drop its slots for the other nodes as the replication role (as in
@@ -652,6 +660,47 @@ subscriptions. Reset it, then add it as a new node.
   updates the connection string of the subscriptions that use it. Between
   the two, the affected subscriptions cannot reconnect; writes may get
   `COMMIT_UNCONFIRMED` if no other node can confirm them meanwhile.
+
+## Users and login
+
+Users log in to the API with an email and a password
+([books-app.md](books-app.md#6-users-and-login)). Users are managed from the
+scripts host, on the primary, with `scripts/user-set.sh`. Create the hash on
+the same machine; the password is asked for without echo and is never on the
+command line:
+
+```bash
+npm run -s hash-password | scripts/user-set.sh add user@example.com "Example User"
+npm run -s hash-password | scripts/user-set.sh update user@example.com "Example User"   # new password
+scripts/user-set.sh disable user@example.com    # the user cannot log in or use a session any more
+scripts/user-set.sh enable user@example.com     # undoes disable
+```
+
+- `add` fails for an existing email; `update`, `disable` and `enable` fail for
+  an unknown one. `disable` and `enable` can be repeated.
+- The script waits until another node has the change (up to 5 seconds) and
+  warns if none has. Check with `scripts/replication-status.sh` if it warns.
+- `update` does not end the user's existing sessions; they last until they
+  expire (8 hours). If a password may have leaked, run `disable` first and
+  `enable` after 8 hours.
+- A disabled user's existing session stops working on each cloud once the
+  change has replicated there.
+
+**Order after migrating:** `scripts/migrate.sh` (creates `app.users`), then
+`scripts/api-role-setup.sh` (the API role may read `app.users` but not write
+it), then `scripts/replication-setup.sh` (adds the table to replication). Until
+`api-role-setup.sh` has run, the default privileges give the API role write
+access to `app.users`. Run `api-role-setup.sh` again after any change to its
+grants; the revoke is in the same transaction as the grants.
+
+### Changing SESSION_SECRET
+
+The key signs every session. Changing it signs everyone out. A session that
+was signed with the old key fails on every cloud that has the new key, and
+the other way round, so set the same new value on all three clouds (the
+secret store of each cloud) and restart all APIs one after another without
+long gaps. Keep the value at least 32 bytes. Never write it into a file in
+this repository or into a log.
 
 ## Local environment reset
 

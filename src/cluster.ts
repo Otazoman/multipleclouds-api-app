@@ -116,6 +116,8 @@ export interface WriteMeta<T> {
   operation: string;
   /** Mutation arguments, without the idempotency key. */
   args: unknown;
+  /** User id of the session that sent the write; NULL when absent. */
+  actor?: string;
   /** Same key, same write: the stored result is returned, nothing runs. */
   idempotencyKey?: string;
   /** Rebuilds the result from its stored JSON. */
@@ -166,6 +168,7 @@ interface JournalRow {
   operation: string;
   args: unknown;
   result: unknown;
+  actor: string | null;
 }
 
 /** Thrown when a concurrent write committed the same idempotency key first. */
@@ -240,14 +243,16 @@ export class PrimaryWriter {
         `BEGIN; SELECT ops.assert_primary(${state.epoch})` +
           (key === undefined
             ? ""
-            : `; SELECT operation, args, result FROM app.write_journal WHERE idempotency_key = ${escapeLiteral(key)}`),
+            : `; SELECT operation, args, result, actor FROM app.write_journal WHERE idempotency_key = ${escapeLiteral(key)}`),
       )) as unknown as QueryResult[];
 
       const previous = key === undefined ? undefined : (begin[2].rows[0] as JournalRow | undefined);
       if (previous) {
+        // Another user's key is not this user's write, even with the same arguments.
         if (
           previous.operation !== meta.operation ||
-          canonical(previous.args) !== canonical(JSON.parse(JSON.stringify(meta.args ?? null)))
+          canonical(previous.args) !== canonical(JSON.parse(JSON.stringify(meta.args ?? null))) ||
+          (previous.actor ?? null) !== (meta.actor ?? null)
         ) {
           throw new GraphQLError("The idempotency key was used for a different write", {
             extensions: { code: WRITE_ERROR_CODES.idempotencyKeyReused },
@@ -267,9 +272,10 @@ export class PrimaryWriter {
       const result = await fn(client);
       committing = true;
       const journal =
-        "INSERT INTO app.write_journal (epoch, node, operation, args, result, idempotency_key) " +
+        "INSERT INTO app.write_journal (epoch, node, operation, args, result, idempotency_key, actor) " +
         `VALUES (${state.epoch}, ${escapeLiteral(state.primary)}, ${escapeLiteral(meta.operation)}, ` +
-        `${jsonLiteral(meta.args)}, ${jsonLiteral(result)}, ${key === undefined ? "NULL" : escapeLiteral(key)})`;
+        `${jsonLiteral(meta.args)}, ${jsonLiteral(result)}, ${key === undefined ? "NULL" : escapeLiteral(key)}, ` +
+        `${meta.actor === undefined ? "NULL" : escapeLiteral(meta.actor)})`;
       const commit = (await client.query(`${journal}; COMMIT${wait}`)) as unknown as QueryResult[];
       if (!confirmed(commit)) {
         throw commitUnconfirmed(

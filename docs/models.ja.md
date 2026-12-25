@@ -308,6 +308,13 @@ type Mutation {
 
 手で作成した既存のテーブルも同じ扱いです（`migrations/0001_create_items.sql` と `models/item.yaml`）。
 
+## モデルの外にある表
+
+`app.users`（ログイン。[books-app.ja.md](books-app.ja.md#61-表-appusers)）と `app.write_journal` は、
+`models/*.yaml` から生成せず、`migrations/` に手で書きます。モデルのフィールドは必ず GraphQL の API に出ます。
+パスワードのハッシュは、決して API に出してはいけません。`users` と `write_journal` という名前は予約されています。
+モデルはこの名前を使えません。
+
 ## レプリケーションに由来するルール
 
 - すべてのテーブルにシステムフィールドがあり、`id` は UUID です。シーケンスは使わないでください

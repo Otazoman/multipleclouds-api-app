@@ -1,12 +1,13 @@
 import { Pool } from "pg";
 import { ClusterState, PrimaryWriter } from "./cluster";
-import { loadConfig } from "./config";
+import { loadConfig, requireSessionSecret } from "./config";
 import { createPool } from "./db";
 import { MigrationCheck, migrationVersions } from "./migrations";
 import { loadModels } from "./models/load";
 import { createAppServer, GRAPHQL_PATH } from "./server";
 
 const config = loadConfig();
+requireSessionSecret(config);
 // Invalid model files stop the container at startup, like invalid settings.
 const models = loadModels();
 const pool = createPool(config.db);
@@ -32,6 +33,7 @@ const server = createAppServer(
   // A missing migrations/ stops the container at startup, like invalid models.
   new MigrationCheck(pool, migrationVersions()),
   config.originVerifyToken,
+  config.sessionSecret,
 );
 
 void cluster.start();

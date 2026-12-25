@@ -2,13 +2,13 @@
 
 [English](books-app.md)
 
-> **状態: books の表と API、および依存の検査は実装済みです。残りは設計です。** このページはサンプルの仕様です。
+> **状態: books の表と API、利用者とログイン、および依存の検査は実装済みです。保護は設計です。** このページはサンプルの仕様です。
 > 本文は現在形で書いています。部分を実装したら、下の表の状態を変えてください。
 
 | 部分 | 状態 |
 | --- | --- |
 | books の表と API | 実装済み |
-| 利用者とログイン | 予定 |
+| 利用者とログイン | 実装済み |
 | 保護の強化 | 予定 |
 | イメージのビルドでの依存の検査 | 実装済み |
 
@@ -361,7 +361,7 @@ CREATE TABLE IF NOT EXISTS app.users (
 - `users` という名前はこの表のために予約します。どのモデルも使えません。
 - この表は `app` のほかの表と同じく複製されます。切り替えの後も、利用者は新しい primary に同じものがあります。
 - 今は、API のロールが `app` のすべての表を読み書きできます
-  （[`scripts/api-role-setup.sh`](../scripts/api-role-setup.sh)）。予定：API のロールは `app.users` を読むだけにします。
+  （[`scripts/api-role-setup.sh`](../scripts/api-role-setup.sh)）。API のロールは `app.users` を読むだけで、書けません。ほかの表は、API のロールが読み書きできます。
 
 ### 6.2 役割
 
@@ -371,18 +371,23 @@ CREATE TABLE IF NOT EXISTS app.users (
 
 | 操作 | 方法 |
 | --- | --- |
-| パスワードのハッシュを作る | `npm run hash-password` がパスワードを表示せずに尋ね、ハッシュを表示します |
-| 利用者の追加・変更・無効化 | メールアドレスと表示名を付けて `scripts/user-set.sh` の `add`、`update`、`disable` を使う |
+| パスワードのハッシュを作る | `npm run -s hash-password` がパスワードを表示せずに尋ね、ハッシュを表示します |
+| 利用者の追加・変更・無効化・有効化 | メールアドレスを付けて `scripts/user-set.sh` の `add`、`update`、`disable`、`enable` を使う。`add` と `update` は表示名も付ける |
 
 ```bash
-npm run hash-password | scripts/user-set.sh add user@example.com "Example User"
-npm run hash-password | scripts/user-set.sh update user@example.com "Example User"
+npm run -s hash-password | scripts/user-set.sh add user@example.com "Example User"
+npm run -s hash-password | scripts/user-set.sh update user@example.com "Example User"
 scripts/user-set.sh disable user@example.com
+scripts/user-set.sh enable user@example.com
 ```
+
+- `npm run -s` を使います。`-s` がないと、npm は表示用の案内を標準出力に出します。それがパイプに入ってしまいます。
+- `add` は、メールアドレスがすでにあると失敗します。`update`、`disable`、`enable` は、メールアドレスがないと失敗します。`disable` と `enable` は繰り返しても安全です。
+- `enable` は `disable` を元に戻します。パスワードと名前は変わりません。
 
 - `add` と `update` は、パスワードのハッシュを標準入力から読みます。そのため、パスワードはコマンドラインにも
   シェルの履歴にも残りません。`update` は、表示名とパスワードの両方を置き換えます。
-- `disable` は `disabled = true` にします。行は残るので、以前の書き込みの行為者を後からでも特定できます。
+- `disable` は `disabled = true` にします。`enable` は `false` に戻します。行は残るので、以前の書き込みの行為者を後からでも特定できます。
 - このスクリプトは primary でだけ動きます。ジャーナルの削除スクリプトと同じく、
   すべてのトランザクションで primary を確かめます。
 - 平文のパスワードは、どのデータベースにも、書き込みジャーナルにも、ログにも入りません。
@@ -393,9 +398,12 @@ scripts/user-set.sh disable user@example.com
 ### 6.4 パスワード
 
 - パスワードは `node:crypto` の scrypt で保存します。新しい依存は要りません。保存する値には、
-  パラメータとランダムな 16 バイトのソルトが入ります：
-  `scrypt$N=16384$r=8$p=1$<salt>$<hash>`。初期のパラメータは Node.js の既定値です。実装のときに計測します。
-- パスワードは 12 から 128 文字です。上限は、scrypt の計算量を抑えるためのものです。
+  パラメータ、ランダムな 16 バイトのソルト、32 バイトの鍵が入ります：
+  `scrypt$N=16384$r=8$p=5$<salt>$<key>`。ソルトと鍵は base64url の文字列です。N=16384、r=8、p=5 は
+  OWASP が示す scrypt の最小値です（ハッシュ 1 件あたり約 16 MB のメモリ）。実装のときに計測しました。開発用のマシンでは、ハッシュ 1 件に約 0.2 秒かかります。
+  保存するパラメータは後から上げられます。検証は、保存された値からパラメータを読みます（上限の範囲内）。
+- パスワードは、ハッシュと比較の前に NFKC で正規化します。
+- パスワードは 12 から 128 文字です（文字数はコードポイントで数えます）。上限は、scrypt の計算量を抑えるためのものです。
 - ハッシュの比較には `timingSafeEqual` を使います。
 - 存在しないメールアドレスでも、ダミーのハッシュに対して同じ計算をします。応答の時間から、
   アカウントがあるかどうかは分かりません。
@@ -404,12 +412,12 @@ scripts/user-set.sh disable user@example.com
 
 | パス | メソッド | 入力 | 成功 | 失敗 |
 | --- | --- | --- | --- | --- |
-| `/auth/login` | POST | JSON `{email, password}` | 200。`user` とセッションの Cookie | 401 `INVALID_CREDENTIALS`。429 `LOCKED` |
+| `/auth/login` | POST | JSON `{email, password}` | 200。`user` とセッションの Cookie | 401 `INVALID_CREDENTIALS`。400 `BAD_USER_INPUT`。415。413。429 `LOCKED`（手順 3） |
 | `/auth/logout` | POST | なし | 204。Cookie を消す | なし |
 | `/auth/me` | GET | セッションの Cookie | 200。`user` | 401 `UNAUTHENTICATED` |
 
 - すべてのパスは `/api` を付けても使えます。例：`/api/auth/login`。
-- 本文は JSON でなければなりません。ログインの本文は 4 KB までです。
+- 本文は JSON でなければなりません。ログインの本文は 4 KB までです（超えると 413）。ほかの Content-Type は 415 です。
 - エラーは GraphQL のエラーの形式です。クライアントは 1 つの形式だけ読めば済みます。
 
 ログイン：
@@ -530,19 +538,23 @@ Cookie: __Host-session=<signed value>
 | `VERSION_CONFLICT` | 本：更新・削除 | `version` が一致しない。`extensions.currentVersion` に現在の版が入る | 本を読み直し、利用者に変更をやり直してもらう |
 | `PRIMARY_UNAVAILABLE` | すべての書き込み | primary がない、届かない、または切り替わった直後。何も書かれていない | 少し待ってから再試行する |
 | `COMMIT_UNCONFIRMED` | すべての書き込み | 書き込みは送られたが、コミットされ別のクラウドへ複製されたかは不明 | 同じ `idempotencyKey` で 1 回再試行する。それでも不明なら一覧を読んで確かめる |
-| `IDEMPOTENCY_KEY_REUSED` | すべての書き込み | キーが別の書き込みに使われた（実装後は別の利用者が使った場合も） | 新しいキーで書き込みを送り直す |
+| `IDEMPOTENCY_KEY_REUSED` | すべての書き込み | キーが別の書き込みに使われた、または別の利用者が使った | 新しいキーで書き込みを送り直す |
 | `CONSTRAINT_VIOLATION` | 本では出ない | 一意制約か外部キーが書き込みを断った | 入力を直す |
 | `TOO_MANY_ROWS` | 本では出ない | 一括書き込みだけ | `where` を絞る |
 | `QUERY_TIMEOUT` | 本では出ない | 名前付きクエリだけ | パラメータを絞る |
-| `UNAUTHENTICATED`（新規） | `/graphql`、`/auth/me` | 有効なセッションがない。未ログイン、期限切れ、または利用者が無効 | ログイン画面を出す。入力は残し、ログイン後に戻す |
-| `INVALID_CREDENTIALS`（新規） | `/auth/login` | メールアドレスかパスワードが違う、または無効な利用者 | メッセージを出す。どちらが違ったかは言わない |
-| `LOCKED`（新規） | `/auth/login`（HTTP 429） | このメールアドレスで失敗が多すぎる | 15 分待つ |
+| `UNAUTHENTICATED` | `/graphql`、`/auth/me` | 有効なセッションがない。未ログイン、期限切れ、または利用者が無効 | ログイン画面を出す。入力は残し、ログイン後に戻す |
+| `INVALID_CREDENTIALS` | `/auth/login` | メールアドレスかパスワードが違う、または無効な利用者 | メッセージを出す。どちらが違ったかは言わない |
+| `LOCKED`（手順 3） | `/auth/login`（HTTP 429） | このメールアドレスで失敗が多すぎる | 15 分待つ |
 
 コードのない応答：
 
-- `403` と `{"status": "forbidden"}`：`X-Origin-Verify` ヘッダーがない、または違う（既存）。
-- `403`：`POST` の `Origin` がない、または `ALLOWED_ORIGIN` ではない（予定）。
-- `415`：本文が JSON ではない（予定）。`413`：本文が大きすぎる（予定）。
+- `403` と `{"status": "forbidden"}`：`X-Origin-Verify` ヘッダーがない、または違う。
+- `400` と `BAD_USER_INPUT`：ログインの本文が、文字列の `email` と `password` を持つ JSON ではない。
+- `405` と `{"status": "method not allowed"}`、および `Allow` ヘッダー：パスが受け付けないメソッド（`/graphql` は `POST` だけ、`/auth/login` は `POST` だけ、`/auth/me` は `GET` だけ）。
+- `404` と `{"status": "not found"}`：知らない `/auth/*` のパス。または、セッションがあるときのほかのパス。
+- `413`：ログインの本文が 4 KB を超える。`415`：ログインの本文が `application/json` ではない。
+- `503` と `{"status": "unavailable"}`：このクラウドのデータベースが、ログインやセッションの確認に答えられない。サーバーは、エラーのメッセージだけをログに出す。
+- `403`：`POST` の `Origin` がない、または `ALLOWED_ORIGIN` ではない（手順 3、予定）。
 
 ## 10. 設定
 
@@ -551,7 +563,7 @@ Cookie: __Host-session=<signed value>
 | `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上。どのクラウドでも同じ値 | なし。`GRAPHIQL_ENABLED=true` のとき以外、未設定ではサーバーが起動しない（6.9 節） |
 | `ALLOWED_ORIGIN` | `POST` で許す唯一のオリジン。例：`https://app.example.com` | 未設定：Origin の確認なし |
 
-- どちらも起動時に `src/config.ts` で読みます。実装したら `.env.sample` と README に載せます。
+- どちらも起動時に `src/config.ts` で読みます。`SESSION_SECRET` は `.env.sample` と README に載せてあります。`ALLOWED_ORIGIN` は手順 3 で追加します。
 - 基盤の設定で、2 つの値を各クラウドの API に渡す必要があります。クラウドの設定は、このリポジトリにはありません。
 
 ## 11. ローカルでの設定
@@ -564,9 +576,15 @@ Cookie: __Host-session=<signed value>
 2. `scripts/migrate.sh` で、新しいマイグレーションをローカルの各ノードに適用する。
 3. `scripts/replication-setup.sh` で、新しい表を複製に加える。
 4. `scripts/api-role-setup.sh` を、権限の変更の後に実行する（6.1 節）。
-5. compose の 3 つのローカル API に `SESSION_SECRET` を設定する（`compose.yaml`）。
-6. 利用者を作る（6.3 節）。
-7. `POST /auth/login` でログインし、5 節の本の操作を行う。
+5. ローカルの API をセッションの鍵つきで起動する：`LOCAL_SESSION_SECRET=$(openssl rand -hex 32) docker compose up -d`。`compose.yaml` がこの値を `SESSION_SECRET` として渡します。鍵がないと、ローカルの API はログインなしで動きます（10 節）。
+6. 利用者を作る（6.3 節）：
+
+   ```bash
+   printf '%s\n' 'local-example-password' | npm run -s hash-password \
+     | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
+   ```
+
+7. `POST /auth/login` でログインし、5 節の本の操作を行う。Cookie は `Cookie` ヘッダーで送り返します（README にコマンドがあります）。
 
 ## 12. ファイルと実装の順番
 
@@ -578,13 +596,13 @@ Cookie: __Host-session=<signed value>
 | `migrations/0008_write_journal_actor.sql` | 新規（手書き） | `app.write_journal` の列 `actor` |
 | `migrations/models.snapshot.json`、`generated/schema.graphql` | 変更（生成） | 書籍 |
 | `src/data/service.ts` | 変更 | 存在しない日付（2027-02-30 など）を `BAD_USER_INPUT` で拒否する |
-| `src/auth/`（`password.ts`、`session.ts`、`login.ts`、`limiter.ts`） | 新規 | パスワード、Cookie、ログイン、試行回数の制限 |
+| `src/auth/`（`password.ts`、`session.ts`、`users.ts`、`login.ts`。`limiter.ts` は手順 3） | 新規 | パスワード、Cookie、利用者、ログイン、試行回数の制限 |
 | `src/server.ts` | 変更 | `/auth/*`、セッションの確認、GraphQL の設定 |
 | `src/config.ts`、`.env.sample` | 変更 | `SESSION_SECRET`、`ALLOWED_ORIGIN` |
 | `src/cluster.ts` | 変更 | 書き込みのメタ情報とジャーナルの `actor`。冪等キーの比べ方 |
 | `src/models/load.ts` | 変更 | 名前 `users` を予約する |
-| `src/hash-password.ts`、`package.json` | 新規、変更 | `npm run hash-password` |
-| `scripts/user-set.sh` | 新規 | 利用者の追加・変更・無効化（primary だけ） |
+| `src/hash-password.ts`、`package.json` | 新規、変更 | `npm run -s hash-password` |
+| `scripts/user-set.sh` | 新規 | 利用者の追加・変更・無効化・有効化（primary だけ） |
 | `scripts/api-role-setup.sh` | 変更 | `app.users` への権限 |
 | `__tests__/` | 新規、変更 | パスワード、Cookie、試行回数の制限、冪等キー、書籍の規則 |
 | `docs/books-app.md`、`docs/books-app.ja.md` | 変更 | 各部分の状態 |

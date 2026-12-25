@@ -86,6 +86,7 @@ describe("parseModel", () => {
     [{ ...order, fields: { x: { type: "int", default: "1" } } }, "integer"],
     [{ ...order, fields: { x: { type: "int", min: 5, max: 1 } } }, "min must not exceed max"],
     [{ ...order, table: "write_journal" }, "reserved"],
+    [{ ...order, table: "users" }, "reserved"],
     [{ ...order, list: { filterable: { title: ["isNull"] } } }, "not required"],
     [{ ...order, list: { filterable: { amount: ["like"] } } }, 'does not apply to type decimal'],
     [{ ...order, list: { filterable: { nope: ["eq"] } } }, 'unknown field "nope"'],

@@ -328,6 +328,14 @@ order on every node. `npm run generate` refuses them. Instead:
 The same applies to an existing table that was created by hand
 (`migrations/0001_create_items.sql` and `models/item.yaml`).
 
+## Tables outside the models
+
+`app.users` (login, [books-app.md](books-app.md#61-table-appusers)) and
+`app.write_journal` are written by hand in `migrations/`, not generated from
+`models/*.yaml`. A model field is always part of the GraphQL API, and the
+password hash must never be. The names `users` and `write_journal` are
+reserved: a model cannot use them.
+
 ## Rules from replication
 
 - Every table has the system fields; `id` is a UUID. Do not use sequences

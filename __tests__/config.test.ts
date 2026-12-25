@@ -1,4 +1,4 @@
-import { loadConfig } from "../src/config";
+import { loadConfig, requireSessionSecret } from "../src/config";
 
 const base = {
   CLOUD_ID: "aws",
@@ -114,5 +114,55 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, REPLICATION_MAX_RECEIVE_DELAY_MINUTES: "0.5" })).toThrow(
       "REPLICATION_MAX_RECEIVE_DELAY_MINUTES",
     );
+  });
+});
+
+describe("SESSION_SECRET", () => {
+  const KEY = "0123456789abcdef0123456789abcdef";
+
+  test("is optional; empty counts as unset", () => {
+    expect(loadConfig(base).sessionSecret).toBeUndefined();
+    expect(loadConfig({ ...base, SESSION_SECRET: "" }).sessionSecret).toBeUndefined();
+    expect(loadConfig({ ...base, SESSION_SECRET: KEY }).sessionSecret).toBe(KEY);
+  });
+
+  test("must be at least 32 bytes, and the error does not show the value", () => {
+    const short = "abc123";
+    expect(() => loadConfig({ ...base, SESSION_SECRET: short })).toThrow(
+      "Environment variable SESSION_SECRET must be at least 32 bytes",
+    );
+    try {
+      loadConfig({ ...base, SESSION_SECRET: short });
+    } catch (error) {
+      expect((error as Error).message).not.toContain(short);
+    }
+    // 32 bytes of UTF-8 (16 two-byte characters) are enough.
+    expect(loadConfig({ ...base, SESSION_SECRET: "é".repeat(16) }).sessionSecret).toBeDefined();
+    expect(() => loadConfig({ ...base, SESSION_SECRET: "é".repeat(15) })).toThrow("SESSION_SECRET");
+  });
+
+  test("requireSessionSecret: missing without GraphiQL names the variable", () => {
+    expect(() => requireSessionSecret({ sessionSecret: undefined, graphiql: false })).toThrow(
+      "SESSION_SECRET is required",
+    );
+  });
+
+  test("requireSessionSecret: missing with GraphiQL warns and continues", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(() => requireSessionSecret({ sessionSecret: undefined, graphiql: true })).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("SESSION_SECRET is not set"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("requireSessionSecret: set is always fine", () => {
+    expect(() => requireSessionSecret({ sessionSecret: KEY, graphiql: false })).not.toThrow();
+    expect(() => requireSessionSecret({ sessionSecret: KEY, graphiql: true })).not.toThrow();
+  });
+
+  test("loadConfig alone does not require the key (prune and replication-check)", () => {
+    expect(() => loadConfig(base)).not.toThrow();
   });
 });

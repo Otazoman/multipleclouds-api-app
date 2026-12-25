@@ -94,6 +94,12 @@ silently diverge the databases.
   deletes old `app.write_journal` rows directly, as maintenance: not through
   `PrimaryWriter` and not journaled, but only on the primary, checked with
   `ops.assert_primary` in every transaction.
+- Exception: `scripts/user-set.sh` writes `app.users` (add, update, disable,
+  enable) directly, as the admin, on the primary only: in one transaction with
+  `ops.assert_primary`, after the commit it waits for another node
+  (`ops.wait_for_peers`). Like journal pruning it is maintenance, not an API
+  write, so it is not journaled. The API role cannot write `app.users`
+  (`scripts/api-role-setup.sh`).
 - Every write records itself in `app.write_journal` through
   `PrimaryWriter` (`WriteMeta`: operation, arguments, idempotency key,
   `revive` for the stored result). New mutations must pass a `WriteMeta`
@@ -125,7 +131,9 @@ silently diverge the databases.
 | `src/index.ts` | Entry point: config, pool, server, graceful shutdown |
 | `src/config.ts` | Environment variables (validated at startup) |
 | `src/server.ts` | HTTP server: health endpoints and `/graphql` |
-| `src/cluster.ts` | Write routing: primary lookup, write transactions, commit confirmation |
+| `src/cluster.ts` | Write routing: primary lookup, write transactions, commit confirmation, actor in the journal |
+| `src/auth/` | Login and sessions: scrypt passwords, signed session cookies, `app.users` reads, `/auth/*` and the session check |
+| `src/hash-password.ts` | `npm run -s hash-password`: prints a password hash for `scripts/user-set.sh` |
 | `src/prune.ts` | Journal pruning job (`node dist/prune.js`), scheduled by the infrastructure |
 | `src/replication-check.ts` | Replication check job (`node dist/replication-check.js`), scheduled by the infrastructure |
 | `src/migrations.ts` | Readiness: are this image's migrations applied to this cloud's database |

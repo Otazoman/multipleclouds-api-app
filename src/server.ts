@@ -3,6 +3,7 @@ import { createServer, IncomingMessage, Server, ServerResponse } from "node:http
 import { createYoga } from "graphql-yoga";
 import { Pool } from "pg";
 import { PrimaryWriter } from "./cluster";
+import { authenticate, handleAuth, sendInternalError } from "./auth/login";
 import { MigrationCheck } from "./migrations";
 import { Loaders } from "./data/loaders";
 import { QueryRunner } from "./data/queries";
@@ -59,6 +60,10 @@ const sendJson = (res: ServerResponse, status: number, body: object): void => {
  * The GraphQL API is generated from `models` (models/*.yaml).
  * With `originVerifyToken`, every request except the GET health endpoints
  * must carry it in the X-Origin-Verify header (403 otherwise).
+ * With `sessionSecret`, /auth/* is served (src/auth/login.ts) and every other
+ * path except the health endpoints needs a session of an enabled user
+ * (401 otherwise). Only POST /graphql is accepted (405 otherwise). The
+ * session user is the actor of every write (WriteMeta.actor).
  */
 export const createAppServer = (
   models: readonly ModelDef[],
@@ -69,33 +74,73 @@ export const createAppServer = (
   version: string,
   migrations: MigrationCheck,
   originVerifyToken?: string,
+  sessionSecret?: string,
 ): Server => {
   const token = originVerifyToken ? Buffer.from(originVerifyToken) : undefined;
-  const services = new Map(
-    models.map((model) => [
-      model.name,
-      new EntityService(
-        model,
-        createPgRepository(model, pool),
-        (meta, fn) =>
-          writer.transaction(meta, (client) => fn(createPgRepository(model, client))),
-        cloudId,
-      ),
-    ]),
-  );
   const queries = new QueryRunner(pool);
-  const yoga = createYoga({
+  // Services per request: the write function is bound to the session's user.
+  const servicesFor = (actor: string | undefined): Map<string, EntityService> =>
+    new Map(
+      models.map((model) => [
+        model.name,
+        new EntityService(
+          model,
+          createPgRepository(model, pool),
+          (meta, fn) =>
+            writer.transaction({ ...meta, actor }, (client) =>
+              fn(createPgRepository(model, client)),
+            ),
+          cloudId,
+        ),
+      ]),
+    );
+  const yoga = createYoga<{ userId?: string }>({
     schema: buildSchema(models),
     graphqlEndpoint: GRAPHQL_PATH,
     graphiql,
     // Loaders batch per request, so each request gets new ones.
-    context: (): GraphQLContext => ({
-      services,
-      queries,
-      loaders: new Loaders(services),
-      cloudId,
-    }),
+    context: (initial): GraphQLContext => {
+      const services = servicesFor(initial.userId);
+      return { services, queries, loaders: new Loaders(services), cloudId };
+    },
   });
+
+  /** With SESSION_SECRET: /auth, the method rule and the session check. */
+  const handleSecured = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+    secret: string,
+  ): Promise<void> => {
+    if (path === "/auth" || path.startsWith("/auth/")) {
+      await handleAuth(req, res, path, { pool, sessionSecret: secret, now: Date.now });
+      return;
+    }
+    if (path === GRAPHQL_PATH && req.method !== "POST") {
+      res.setHeader("allow", "POST");
+      sendJson(res, 405, { status: "method not allowed" });
+      return;
+    }
+    let user: Awaited<ReturnType<typeof authenticate>>;
+    try {
+      user = await authenticate(pool, secret, req.headers.cookie, Date.now());
+    } catch (error) {
+      console.error("Session check failed:", (error as Error).message);
+      sendJson(res, 503, { status: "unavailable" });
+      return;
+    }
+    if (!user) {
+      sendJson(res, 401, {
+        errors: [{ message: "Not logged in", extensions: { code: "UNAUTHENTICATED" } }],
+      });
+      return;
+    }
+    if (path !== GRAPHQL_PATH) {
+      sendJson(res, 404, { status: "not found" });
+      return;
+    }
+    await yoga(req, res, { userId: user.id });
+  };
 
   return createServer((req, res) => {
     req.url = stripApiPrefix(req.url ?? "/");
@@ -130,6 +175,13 @@ export const createAppServer = (
       sendJson(res, 403, { status: "forbidden" });
       return;
     }
-    void yoga(req, res);
+    if (sessionSecret === undefined) {
+      void yoga(req, res);
+      return;
+    }
+    handleSecured(req, res, path, sessionSecret).catch((error: Error) => {
+      console.error("Request failed:", error.message);
+      sendInternalError(res);
+    });
   });
 };

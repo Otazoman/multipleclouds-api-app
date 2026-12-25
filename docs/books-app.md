@@ -2,14 +2,14 @@
 
 [日本語](books-app.ja.md)
 
-> **Status: The books table and API and the dependency audit are implemented; the rest is design.**
+> **Status: The books table and API, users and login, and the dependency audit are implemented; hardening is design.**
 > This page is the specification of the sample. Sections are written in the present tense.
 > When a part is implemented, change its state below.
 
 | Part | State |
 | --- | --- |
 | Books table and API | implemented |
-| Users and login | planned |
+| Users and login | implemented |
 | Hardening | planned |
 | Dependency audit in the image build | implemented |
 
@@ -376,9 +376,9 @@ CREATE TABLE IF NOT EXISTS app.users (
 - The name `users` is reserved for this table. No model may use it.
 - The table is replicated like every table in `app`. After a switchover, the
   users are the same on the new primary.
-- Today the API role can read and write every table in `app`
-  ([`scripts/api-role-setup.sh`](../scripts/api-role-setup.sh)). Planned: the
-  API role can only read `app.users`.
+- The API role can only read `app.users`; it cannot write it
+  ([`scripts/api-role-setup.sh`](../scripts/api-role-setup.sh)). Other tables
+  stay readable and writable by the API role.
 
 ### 6.2 Roles
 
@@ -388,20 +388,27 @@ There are no roles. Every enabled user can create, change and delete every book.
 
 | Operation | How |
 | --- | --- |
-| Create a password hash | `npm run hash-password` asks for the password without showing it, and prints the hash |
-| Add, change or disable a user | `scripts/user-set.sh add`, `update` or `disable` with the email and the display name |
+| Create a password hash | `npm run -s hash-password` asks for the password without showing it, and prints the hash |
+| Add, change, disable or enable a user | `scripts/user-set.sh add`, `update`, `disable` or `enable` with the email (and the display name for `add` and `update`) |
 
 ```bash
-npm run hash-password | scripts/user-set.sh add user@example.com "Example User"
-npm run hash-password | scripts/user-set.sh update user@example.com "Example User"
+npm run -s hash-password | scripts/user-set.sh add user@example.com "Example User"
+npm run -s hash-password | scripts/user-set.sh update user@example.com "Example User"
 scripts/user-set.sh disable user@example.com
+scripts/user-set.sh enable user@example.com
 ```
+
+- Use `npm run -s`: without `-s`, npm prints a banner on standard output, and
+  it would end up in the pipe.
+- `add` fails when the email exists, and `update`, `disable` and `enable` fail
+  when it does not. `disable` and `enable` can be repeated safely.
+- `enable` undoes `disable`. The user's password and name stay as they were.
 
 - `add` and `update` read the password hash from standard input, so the
   password is not in the command line or the shell history. `update` replaces
   the display name and the password.
-- `disable` sets `disabled = true`. The row stays, so the actor of an earlier
-  write can still be identified.
+- `disable` sets `disabled = true` and `enable` sets it back to `false`. The
+  row stays, so the actor of an earlier write can still be identified.
 - The script runs only on the primary. Like the journal pruning script, it
   checks the primary in every transaction.
 - A plain password never reaches a database, the write journal or a log.
@@ -413,11 +420,16 @@ scripts/user-set.sh disable user@example.com
 ### 6.4 Passwords
 
 - Passwords are stored with scrypt from `node:crypto`. No new dependency is
-  needed. The stored value holds the parameters and a random 16-byte salt:
-  `scrypt$N=16384$r=8$p=1$<salt>$<hash>`. The initial parameters are the
-  Node.js defaults; they are measured when implemented.
-- A password is 12 to 128 characters long. The upper limit keeps the cost of
-  scrypt bounded.
+  needed. The stored value holds the parameters, a random 16-byte salt and a
+  32-byte key: `scrypt$N=16384$r=8$p=5$<salt>$<key>`, both binary values in
+  base64url. N=16384, r=8 and p=5 are the OWASP minimum for scrypt (about
+  16 MB of memory per hash). Measured when implemented: one hash takes about
+  0.2 seconds on the development machine. The stored parameters may be
+  raised later; the verification reads them from each stored value, within
+  upper bounds.
+- Passwords are normalized with NFKC before hashing and checking.
+- A password is 12 to 128 characters long, counted in code points. The upper
+  limit keeps the cost of scrypt bounded.
 - Hashes are compared with `timingSafeEqual`.
 - For an unknown email, the API runs the same computation against a dummy
   hash. The response time does not show whether an account exists.
@@ -426,12 +438,12 @@ scripts/user-set.sh disable user@example.com
 
 | Path | Method | Input | Success | Failure |
 | --- | --- | --- | --- | --- |
-| `/auth/login` | POST | JSON `{email, password}` | 200 with `user` and a session cookie | 401 `INVALID_CREDENTIALS`; 429 `LOCKED` |
+| `/auth/login` | POST | JSON `{email, password}` | 200 with `user` and a session cookie | 401 `INVALID_CREDENTIALS`; 400 `BAD_USER_INPUT`; 415; 413; 429 `LOCKED` (step 3) |
 | `/auth/logout` | POST | none | 204; the cookie is cleared | none |
 | `/auth/me` | GET | session cookie | 200 with `user` | 401 `UNAUTHENTICATED` |
 
 - All paths also work with the `/api` prefix, for example `/api/auth/login`.
-- The body must be JSON. The login body is limited to 4 KB.
+- The body must be JSON. The login body is limited to 4 KB (`413`); another content type gets `415`.
 - Errors use the GraphQL error shape, so clients read one format.
 
 Login:
@@ -561,19 +573,23 @@ Logout returns `204 No Content` and sends a cookie with `Max-Age=0`.
 | `VERSION_CONFLICT` | Books: update, delete | The `version` does not match. `extensions.currentVersion` has the current one | Read the book again and let the user repeat the change |
 | `PRIMARY_UNAVAILABLE` | All writes | No primary is known, it is unreachable or it just changed. Nothing was written | Retry after a short wait |
 | `COMMIT_UNCONFIRMED` | All writes | The write was sent, but it is unknown whether it was committed and copied to another cloud | Retry once with the same `idempotencyKey`; if still unknown, read the list to check |
-| `IDEMPOTENCY_KEY_REUSED` | All writes | The key was used for a different write (and, when implemented, by another user) | Send the write again with a new key |
+| `IDEMPOTENCY_KEY_REUSED` | All writes | The key was used for a different write, or by another user | Send the write again with a new key |
 | `CONSTRAINT_VIOLATION` | Not raised by books | A unique or foreign key rejected the write | Fix the input |
 | `TOO_MANY_ROWS` | Not raised by books | Bulk writes only | Narrow `where` |
 | `QUERY_TIMEOUT` | Not raised by books | Named queries only | Narrow the parameters |
-| `UNAUTHENTICATED` (new) | `/graphql`, `/auth/me` | No valid session: not logged in, expired, or the user is disabled | Show the login page; keep the input so it can be restored after login |
-| `INVALID_CREDENTIALS` (new) | `/auth/login` | Wrong email or password, or a disabled user | Show the message; do not say which part was wrong |
-| `LOCKED` (new) | `/auth/login` (HTTP 429) | Too many failed logins for this email | Wait 15 minutes |
+| `UNAUTHENTICATED` | `/graphql`, `/auth/me` | No valid session: not logged in, expired, or the user is disabled | Show the login page; keep the input so it can be restored after login |
+| `INVALID_CREDENTIALS` | `/auth/login` | Wrong email or password, or a disabled user | Show the message; do not say which part was wrong |
+| `LOCKED` (step 3) | `/auth/login` (HTTP 429) | Too many failed logins for this email | Wait 15 minutes |
 
 Responses without a code:
 
-- `403` with `{"status": "forbidden"}`: the `X-Origin-Verify` header is missing or wrong (existing).
-- `403`: a `POST` request whose `Origin` is missing or not `ALLOWED_ORIGIN` (planned).
-- `415`: the body is not JSON (planned). `413`: the body is too large (planned).
+- `403` with `{"status": "forbidden"}`: the `X-Origin-Verify` header is missing or wrong.
+- `400` with `BAD_USER_INPUT`: the login body is not JSON with string `email` and `password`.
+- `405` with `{"status": "method not allowed"}` and an `Allow` header: a method that the path does not accept (`/graphql` other than `POST`, `/auth/login` other than `POST`, `/auth/me` other than `GET`).
+- `404` with `{"status": "not found"}`: an unknown `/auth/*` path, or any other path with a session.
+- `413`: the login body is larger than 4 KB. `415`: the login body is not `application/json`.
+- `503` with `{"status": "unavailable"}`: this cloud's database cannot answer the login or the session check. The server logs the error message only.
+- `403`: a `POST` request whose `Origin` is missing or not `ALLOWED_ORIGIN` (step 3, planned).
 
 ## 10. Settings
 
@@ -582,8 +598,8 @@ Responses without a code:
 | `SESSION_SECRET` | Key that signs session cookies. At least 32 bytes. The same value in every cloud | None. The server does not start without it, except with `GRAPHIQL_ENABLED=true` (section 6.9) |
 | `ALLOWED_ORIGIN` | The one origin allowed for `POST` requests, for example `https://app.example.com` | Not set: no Origin check |
 
-- Both are read at startup, in `src/config.ts`. They are listed in
-  `.env.sample` and in the README when implemented.
+- Both are read at startup, in `src/config.ts`. `SESSION_SECRET` is listed in
+  `.env.sample` and the README. `ALLOWED_ORIGIN` comes in step 3.
 - The infrastructure must pass both values to each cloud's API. The cloud
   settings are not in this repository.
 
@@ -597,9 +613,15 @@ After implementation, the usual steps apply. The commands are in the README
 2. Apply the new migrations to the local nodes with `scripts/migrate.sh`.
 3. Add the new tables to replication with `scripts/replication-setup.sh`.
 4. Run `scripts/api-role-setup.sh` after its grants change (section 6.1).
-5. Set `SESSION_SECRET` for the three local APIs in `compose.yaml`.
-6. Create a user (section 6.3).
-7. Log in with `POST /auth/login`, then run the book operations from section 5.
+5. Start the APIs with a session key: `LOCAL_SESSION_SECRET=$(openssl rand -hex 32) docker compose up -d`. `compose.yaml` passes it as `SESSION_SECRET`. Without it, the local APIs run without login (GraphiQL, section 10).
+6. Create a user (section 6.3):
+
+   ```bash
+   printf '%s\n' 'local-example-password' | npm run -s hash-password \
+     | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
+   ```
+
+7. Log in with `POST /auth/login`, then run the book operations from section 5. Send the cookie back in a `Cookie` header (the README shows the commands).
 
 ## 12. Files and order
 
@@ -611,13 +633,13 @@ After implementation, the usual steps apply. The commands are in the README
 | `migrations/0008_write_journal_actor.sql` | new (hand-written) | Column `actor` in `app.write_journal` |
 | `migrations/models.snapshot.json`, `generated/schema.graphql` | changed (generated) | Books |
 | `src/data/service.ts` | changed | Impossible dates (such as 2027-02-30) are refused with `BAD_USER_INPUT` |
-| `src/auth/` (`password.ts`, `session.ts`, `login.ts`, `limiter.ts`) | new | Passwords, cookies, login, attempt limit |
+| `src/auth/` (`password.ts`, `session.ts`, `users.ts`, `login.ts`; `limiter.ts` in step 3) | new | Passwords, cookies, users, login, attempt limit |
 | `src/server.ts` | changed | `/auth/*`, session check, GraphQL options |
 | `src/config.ts`, `.env.sample` | changed | `SESSION_SECRET`, `ALLOWED_ORIGIN` |
 | `src/cluster.ts` | changed | `actor` in the write meta and journal; idempotency comparison |
 | `src/models/load.ts` | changed | Reserve the name `users` |
-| `src/hash-password.ts`, `package.json` | new, changed | `npm run hash-password` |
-| `scripts/user-set.sh` | new | Add, change and disable users (primary only) |
+| `src/hash-password.ts`, `package.json` | new, changed | `npm run -s hash-password` |
+| `scripts/user-set.sh` | new | Add, change, disable and enable users (primary only) |
 | `scripts/api-role-setup.sh` | changed | Grants on `app.users` |
 | `__tests__/` | new, changed | Passwords, cookies, attempt limit, idempotency, book rules |
 | `docs/books-app.md`, `docs/books-app.ja.md` | changed | State of each part |
