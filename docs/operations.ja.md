@@ -222,6 +222,22 @@ gh pr create --base dev --head staging --title "Back-merge hotfix" --body ""
 
 これらもマージコミットでマージし、prod を `main` に記録します（3）。
 
+### 脆弱性の検査
+
+イメージのビルドで `npm audit --omit=dev --audit-level=high` を実行します。本番で使う依存に重大度が high か critical の既知の脆弱性があると、どのクラウドでもデプロイの前にビルドが止まります。開発だけで使う依存は調べません。新しい脆弱性が公表されると、コードを変えていなくてもビルドが失敗することがあります。
+
+手元で調べて直すには：
+
+```bash
+npm audit --omit=dev --audit-level=high
+npm audit fix    # package.json の範囲の中で更新する
+npm run typecheck && npm test
+```
+
+変わった `package-lock.json` をコミットし、通常どおりリリースします。修正版がまだない場合や、別の修正を急ぐ場合は、脆弱性の説明を読み、API に影響するかを判断します。待てると判断したら、`Dockerfile` の `AUDIT_LEVEL` の既定値を上げる変更（`critical`。`none` は結果を表示するだけ）を PR で確認してから入れ、できるだけ早く `high` に戻します。
+
+イメージの OS のパッケージは、この検査の対象外です。AWS では、push したイメージを ECR が検査します（インフラのリポジトリで設定）。結果は ECR のコンソールに表示され、デプロイは止まりません。
+
 ## ログとアラート
 
 API と変更履歴の削除ジョブは、標準出力・標準エラーにログを出します。各クラウドがログを保存します（AWS は CloudWatch Logs の

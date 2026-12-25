@@ -257,6 +257,33 @@ gh pr create --base dev --head staging --title "Back-merge hotfix" --body ""
 
 Merge these with a merge commit too, and record prod in `main` (section 3).
 
+### Vulnerability check
+
+The image build runs `npm audit --omit=dev --audit-level=high`: a known
+vulnerability of severity high or critical in a production dependency stops
+the build in every cloud, before anything is deployed. Development
+dependencies are not checked. A build can therefore fail without a code
+change, when a vulnerability is published.
+
+To check and fix it locally:
+
+```bash
+npm audit --omit=dev --audit-level=high
+npm audit fix    # updates within the ranges of package.json
+npm run typecheck && npm test
+```
+
+Commit the changed `package-lock.json` and release it as usual. If no fixed
+version exists yet, or another fix is more urgent, read the advisory and
+decide whether the API is affected. If it can wait, raise the default of
+`AUDIT_LEVEL` in the `Dockerfile` (`critical`, or `none` to only print the
+report) in a reviewed pull request, and set it back to `high` as soon as
+possible.
+
+The operating system packages of the image are not part of this check. On AWS,
+ECR scans each pushed image (set by the infrastructure repository); the result
+is shown in the ECR console and does not stop the deployment.
+
 ## Logs and alerts
 
 The API and the journal pruning job write to standard output / error; each

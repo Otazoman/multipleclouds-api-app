@@ -204,7 +204,7 @@ DDL はレプリケーションされません。各マイグレーションは 
 | Google Cloud | `cloudbuild.yaml`（Cloud Build） | Cloud Run |
 | Azure | `azure-pipelines.yml`（Azure Pipelines） | Container Apps |
 
-ビルド段階で `npm test` を実行します。テストが失敗すると（マイグレーションの不足や `generated/schema.graphql` の古さを含む）ビルドが止まり、どのクラウドにもデプロイされません。パイプラインはコミットを `APP_VERSION` として渡し、ヘルスチェックがそれを返します。新しい版は、そのクラウドの DB にマイグレーションが適用されるまで準備完了（`/readyz`）になりません（`src/migrations.ts`）。DB の更新を忘れても、コンテナ基盤は古い版でサービスを続けます。
+ビルド段階では、まず本番で使う依存に既知の脆弱性がないかを調べます（`npm audit`。`docs/operations.ja.md` の「脆弱性の検査」）。次に `npm test` を実行します。テストが失敗すると（マイグレーションの不足や `generated/schema.graphql` の古さを含む）ビルドが止まり、どのクラウドにもデプロイされません。パイプラインはコミットを `APP_VERSION` として渡し、ヘルスチェックがそれを返します。新しい版は、そのクラウドの DB にマイグレーションが適用されるまで準備完了（`/readyz`）になりません（`src/migrations.ts`）。DB の更新を忘れても、コンテナ基盤は古い版でサービスを続けます。
 
 パイプライン、トリガー、変数はインフラのリポジトリで作成します。
 
