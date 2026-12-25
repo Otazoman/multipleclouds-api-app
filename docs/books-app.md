@@ -2,13 +2,13 @@
 
 [日本語](books-app.ja.md)
 
-> **Status: Design; only the dependency audit is implemented.** This page is
-> the specification of the planned sample. Sections are written in the present tense, as they will
-> read once implemented. When a part is implemented, change its state below.
+> **Status: The books table and API and the dependency audit are implemented; the rest is design.**
+> This page is the specification of the sample. Sections are written in the present tense.
+> When a part is implemented, change its state below.
 
 | Part | State |
 | --- | --- |
-| Books table and API | planned |
+| Books table and API | implemented |
 | Users and login | planned |
 | Hardening | planned |
 | Dependency audit in the image build | implemented |
@@ -606,10 +606,11 @@ After implementation, the usual steps apply. The commands are in the README
 | Path | Change | Content |
 | --- | --- | --- |
 | `models/book.yaml` | new | The books model (section 3.2) |
-| `migrations/0006_*.sql` | new (generated) | Table `app.books` |
+| `migrations/0006_create_table_books.sql` | new (generated) | Table `app.books` |
 | `migrations/0007_create_users.sql` | new (hand-written) | Table `app.users` (section 6.1) |
 | `migrations/0008_write_journal_actor.sql` | new (hand-written) | Column `actor` in `app.write_journal` |
 | `migrations/models.snapshot.json`, `generated/schema.graphql` | changed (generated) | Books |
+| `src/data/service.ts` | changed | Impossible dates (such as 2027-02-30) are refused with `BAD_USER_INPUT` |
 | `src/auth/` (`password.ts`, `session.ts`, `login.ts`, `limiter.ts`) | new | Passwords, cookies, login, attempt limit |
 | `src/server.ts` | changed | `/auth/*`, session check, GraphQL options |
 | `src/config.ts`, `.env.sample` | changed | `SESSION_SECRET`, `ALLOWED_ORIGIN` |

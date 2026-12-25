@@ -172,6 +172,16 @@ describe("EntityService", () => {
     expect(calls).toEqual([]);
   });
 
+  test("date rejects impossible days but accepts leap days", async () => {
+    const { service, calls } = serviceWith();
+    for (const day of ["2027-02-30", "2027-02-29"]) {
+      expect(() => service.create({ title: "a", dueOn: day })).toThrow("YYYY-MM-DD");
+    }
+    expect(calls).toEqual([]);
+    await service.create({ title: "a", dueOn: "2028-02-29" });
+    expect(calls[0].args[0]).toEqual({ title: "a", dueOn: "2028-02-29" });
+  });
+
   test("list converts conditions and applies the default order", async () => {
     const { service, calls } = serviceWith();
     await service.list({

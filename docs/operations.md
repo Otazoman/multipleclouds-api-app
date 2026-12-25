@@ -618,7 +618,7 @@ subscriptions. Reset it, then add it as a new node.
    -- sure nothing from this node reaches another node (replication-setup.sh
    -- recreates it).
    DROP PUBLICATION IF EXISTS mc_pub;
-   TRUNCATE app.items, app.write_journal;   -- every table in schema "app"
+   TRUNCATE app.items, app.books, app.write_journal;   -- every table in schema "app"
    ```
 
    Then drop its slots for the other nodes as the replication role (as in

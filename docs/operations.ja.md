@@ -525,7 +525,7 @@ DAYS=30 scripts/journal-prune.sh
    -- パブリケーションは TRUNCATE を公開しないが、パブリケーションも削除して
    -- このノードから他ノードに何も届かないようにする（replication-setup.sh が作り直す）
    DROP PUBLICATION IF EXISTS mc_pub;
-   TRUNCATE app.items, app.write_journal;   -- スキーマ "app" のすべてのテーブル
+   TRUNCATE app.items, app.books, app.write_journal;   -- スキーマ "app" のすべてのテーブル
    ```
 
    その後、他ノード向けのスロットを、レプリケーションのロールで削除します（「ノードの削除」と同じ。使っていた

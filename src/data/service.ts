@@ -96,7 +96,13 @@ export const convertValue = (f: FieldDef, value: unknown): unknown => {
     }
     case "date": {
       const s = value as string;
-      if (!DATE_PATTERN.test(s) || Number.isNaN(new Date(`${s}T00:00:00Z`).getTime())) {
+      const d = new Date(`${s}T00:00:00Z`);
+      // Date rolls impossible days over (02-30 becomes 03-02), so compare back.
+      if (
+        !DATE_PATTERN.test(s) ||
+        Number.isNaN(d.getTime()) ||
+        d.toISOString().slice(0, 10) !== s
+      ) {
         throw badInput(`${name} must be a date (YYYY-MM-DD)`);
       }
       return s;

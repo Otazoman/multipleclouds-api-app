@@ -2,12 +2,12 @@
 
 [English](books-app.md)
 
-> **状態: 設計。実装済みなのは依存の検査だけです。** このページは、予定しているサンプルの仕様です。
-> 本文は実装後の姿を現在形で書いています。部分を実装したら、下の表の状態を変えてください。
+> **状態: books の表と API、および依存の検査は実装済みです。残りは設計です。** このページはサンプルの仕様です。
+> 本文は現在形で書いています。部分を実装したら、下の表の状態を変えてください。
 
 | 部分 | 状態 |
 | --- | --- |
-| books の表と API | 予定 |
+| books の表と API | 実装済み |
 | 利用者とログイン | 予定 |
 | 保護の強化 | 予定 |
 | イメージのビルドでの依存の検査 | 実装済み |
@@ -573,10 +573,11 @@ Cookie: __Host-session=<signed value>
 | パス | 変更 | 内容 |
 | --- | --- | --- |
 | `models/book.yaml` | 新規 | 書籍のモデル（3.2 節） |
-| `migrations/0006_*.sql` | 新規（生成） | 表 `app.books` |
+| `migrations/0006_create_table_books.sql` | 新規（生成） | 表 `app.books` |
 | `migrations/0007_create_users.sql` | 新規（手書き） | 表 `app.users`（6.1 節） |
 | `migrations/0008_write_journal_actor.sql` | 新規（手書き） | `app.write_journal` の列 `actor` |
 | `migrations/models.snapshot.json`、`generated/schema.graphql` | 変更（生成） | 書籍 |
+| `src/data/service.ts` | 変更 | 存在しない日付（2027-02-30 など）を `BAD_USER_INPUT` で拒否する |
 | `src/auth/`（`password.ts`、`session.ts`、`login.ts`、`limiter.ts`） | 新規 | パスワード、Cookie、ログイン、試行回数の制限 |
 | `src/server.ts` | 変更 | `/auth/*`、セッションの確認、GraphQL の設定 |
 | `src/config.ts`、`.env.sample` | 変更 | `SESSION_SECRET`、`ALLOWED_ORIGIN` |
