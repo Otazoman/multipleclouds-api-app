@@ -8,6 +8,9 @@ import { createAppServer, GRAPHQL_PATH } from "./server";
 
 const config = loadConfig();
 requireSessionSecret(config);
+if (config.sessionSecret !== undefined && config.allowedOrigin === undefined) {
+  console.warn("ALLOWED_ORIGIN is not set: POST requests are not checked for their Origin header");
+}
 // Invalid model files stop the container at startup, like invalid settings.
 const models = loadModels();
 const pool = createPool(config.db);
@@ -34,6 +37,7 @@ const server = createAppServer(
   new MigrationCheck(pool, migrationVersions()),
   config.originVerifyToken,
   config.sessionSecret,
+  config.allowedOrigin,
 );
 
 void cluster.start();

@@ -1,5 +1,7 @@
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Pool } from "pg";
+import { BodyTooLarge, isJsonContentType, readBody } from "../body";
+import { LoginLimiter } from "./limiter";
 import { checkPasswordLength, dummyHash, verifyPassword } from "./password";
 import { createSession, readSession, readSessionCookie, sessionClearCookie, sessionSetCookie } from "./session";
 import { findByEmail, findById, UserRecord } from "./users";
@@ -12,11 +14,14 @@ import { findByEmail, findById, UserRecord } from "./users";
 /** Login bodies are small: an email and a password. */
 const LOGIN_BODY_LIMIT = 4 * 1024;
 const INVALID_CREDENTIALS = "Invalid email or password";
+// Does not say whether the account exists (docs/books-app.md, section 6.8).
+const LOCKED_MESSAGE = "Too many failed login attempts. Try again later.";
 
 export interface AuthOptions {
   pool: Pool;
   sessionSecret: string;
   now: () => number;
+  limiter: LoginLimiter;
 }
 
 const send = (
@@ -68,39 +73,6 @@ export const authenticate = async (
   return user && !user.disabled ? user : null;
 };
 
-const isJsonContentType = (header: string | undefined): boolean =>
-  (header ?? "").split(";")[0].trim().toLowerCase() === "application/json";
-
-class BodyTooLarge extends Error {}
-
-/** Reads the body, stopping as soon as it exceeds the limit. */
-const readBody = (req: IncomingMessage, limit: number): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    const cleanup = (): void => {
-      req.off("data", onData);
-      req.off("end", onEnd);
-      req.off("error", reject);
-    };
-    const onData = (chunk: Buffer): void => {
-      size += chunk.length;
-      if (size > limit) {
-        cleanup();
-        reject(new BodyTooLarge());
-        return;
-      }
-      chunks.push(chunk);
-    };
-    const onEnd = (): void => {
-      cleanup();
-      resolve(Buffer.concat(chunks).toString("utf8"));
-    };
-    req.on("data", onData);
-    req.on("end", onEnd);
-    req.on("error", reject);
-  });
-
 const login = async (req: IncomingMessage, res: ServerResponse, options: AuthOptions): Promise<void> => {
   if (!isJsonContentType(req.headers["content-type"])) {
     send(res, 415, { status: "unsupported media type" });
@@ -108,7 +80,7 @@ const login = async (req: IncomingMessage, res: ServerResponse, options: AuthOpt
   }
   let raw: string;
   try {
-    raw = await readBody(req, LOGIN_BODY_LIMIT);
+    raw = (await readBody(req, LOGIN_BODY_LIMIT)).toString("utf8");
   } catch (error) {
     if (error instanceof BodyTooLarge) {
       // Connection: close ends the request; the rest of the body is dropped.
@@ -134,22 +106,42 @@ const login = async (req: IncomingMessage, res: ServerResponse, options: AuthOpt
   const email = fields.email.trim().toLowerCase();
   const password = fields.password;
 
-  let user: Awaited<ReturnType<typeof findByEmail>>;
+  // Reserved before any check, so parallel requests cannot pass the limit together.
+  const admission = options.limiter.acquire(email);
+  if (!admission.allowed) {
+    send(
+      res,
+      429,
+      graphqlError(LOCKED_MESSAGE, "LOCKED"),
+      { "retry-after": String(admission.retryAfterSeconds) },
+    );
+    return;
+  }
+  const attempt = admission.attempt;
   try {
-    user = await findByEmail(options.pool, email);
-  } catch (error) {
-    unavailable(res, error, "Login");
-    return;
+    let user: Awaited<ReturnType<typeof findByEmail>>;
+    try {
+      user = await findByEmail(options.pool, email);
+    } catch (error) {
+      // A database error is not a failed login.
+      unavailable(res, error, "Login");
+      return;
+    }
+    // Every failure runs one scrypt, so the answer does not show which check failed.
+    const stored = user ? user.passwordHash : await dummyHash();
+    const matches = await verifyPassword(password, stored);
+    if (!user || user.disabled || !matches || !checkPasswordLength(password)) {
+      attempt.failed();
+      send(res, 401, graphqlError(INVALID_CREDENTIALS, "INVALID_CREDENTIALS"));
+      return;
+    }
+    attempt.succeeded();
+    const session = createSession(user.id, options.sessionSecret, options.now());
+    send(res, 200, { user: publicUser(user) }, { "set-cookie": sessionSetCookie(session) });
+  } finally {
+    // No-op after succeeded() or failed(); an unexpected error is not counted.
+    attempt.aborted();
   }
-  // Every failure runs one scrypt, so the answer does not show which check failed.
-  const stored = user ? user.passwordHash : await dummyHash();
-  const matches = await verifyPassword(password, stored);
-  if (!user || user.disabled || !matches || !checkPasswordLength(password)) {
-    send(res, 401, graphqlError(INVALID_CREDENTIALS, "INVALID_CREDENTIALS"));
-    return;
-  }
-  const session = createSession(user.id, options.sessionSecret, options.now());
-  send(res, 200, { user: publicUser(user) }, { "set-cookie": sessionSetCookie(session) });
 };
 
 const me = async (req: IncomingMessage, res: ServerResponse, options: AuthOptions): Promise<void> => {

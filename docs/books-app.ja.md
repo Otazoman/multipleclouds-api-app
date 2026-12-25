@@ -2,14 +2,14 @@
 
 [English](books-app.md)
 
-> **状態: books の表と API、利用者とログイン、および依存の検査は実装済みです。保護は設計です。** このページはサンプルの仕様です。
+> **状態: このページの内容は、このリポジトリではすべて実装済みです。クラウドの設定（10 節）とクラウドでの確認はまだです。** このページはサンプルの仕様です。
 > 本文は現在形で書いています。部分を実装したら、下の表の状態を変えてください。
 
 | 部分 | 状態 |
 | --- | --- |
 | books の表と API | 実装済み |
 | 利用者とログイン | 実装済み |
-| 保護の強化 | 予定 |
+| 保護の強化 | 実装済み |
 | イメージのビルドでの依存の検査 | 実装済み |
 
 ## 1. 目的と範囲
@@ -44,8 +44,8 @@
   v
 同じクラウドの API
   1. X-Origin-Verify                    （ORIGIN_VERIFY_TOKEN）
-  2. Origin の確認と /auth/*            （JSON だけ。GraphQL は通さない）
-  3. /graphql のセッションの確認         （SESSION_SECRET）
+  2. POST の Origin の確認              （ALLOWED_ORIGIN）
+  3. /auth/* とセッションの確認          （SESSION_SECRET）
   4. GraphQL：読み取りはこのクラウドのデータベース、書き込みは primary
 ```
 
@@ -412,12 +412,13 @@ scripts/user-set.sh enable user@example.com
 
 | パス | メソッド | 入力 | 成功 | 失敗 |
 | --- | --- | --- | --- | --- |
-| `/auth/login` | POST | JSON `{email, password}` | 200。`user` とセッションの Cookie | 401 `INVALID_CREDENTIALS`。400 `BAD_USER_INPUT`。415。413。429 `LOCKED`（手順 3） |
+| `/auth/login` | POST | JSON `{email, password}` | 200。`user` とセッションの Cookie | 401 `INVALID_CREDENTIALS`。400 `BAD_USER_INPUT`。415。413。429 `LOCKED`。`Retry-After` を付ける（6.8 節） |
 | `/auth/logout` | POST | なし | 204。Cookie を消す | なし |
 | `/auth/me` | GET | セッションの Cookie | 200。`user` | 401 `UNAUTHENTICATED` |
 
 - すべてのパスは `/api` を付けても使えます。例：`/api/auth/login`。
 - 本文は JSON でなければなりません。ログインの本文は 4 KB までです（超えると 413）。ほかの Content-Type は 415 です。
+- 429 の応答には `Retry-After` ヘッダー（秒）と `cache-control: no-store` を付けます。
 - エラーは GraphQL のエラーの形式です。クライアントは 1 つの形式だけ読めば済みます。
 
 ログイン：
@@ -486,11 +487,14 @@ Cookie: __Host-session=<signed value>
 
 ### 6.8 ログインの試行回数の制限
 
-- 同じメールアドレスで 5 回ログインに失敗すると、そのメールアドレスのログインは 15 分間 `LOCKED`
-  （HTTP 429）になります。存在しないメールアドレスも数えます。メッセージは、アカウントの有無を示しません。
-- 回数はメモリに保存します。再起動すると消えます。API のコンテナごとに数えるので、
-  試行できる回数の合計は、全クラウドのコンテナの数に応じて増えます。
-- メモリには上限があります。古いものから消します。
+- 同じメールアドレスで 5 回ログインに失敗すると、そのメールアドレスのログインは 15 分間 `LOCKED`（HTTP 429）になります。正しいパスワードでも同じです。ロックは 5 回目の失敗から 15 分後に終わります。応答には秒数の `Retry-After` ヘッダーを付けます。
+- 存在しないメールアドレスも数えます。メッセージは、アカウントの有無を示しません。
+- 15 分より前の失敗は数えません。成功すると回数をゼロに戻します。ロック中に拒否された要求はロックを延ばしません。
+- 要求の確認を通過したログインは、パスワードを確かめる前に直ちに 1 回として数えます。そのため、並列の要求で 5 回を超えて試せません。
+- 400、413、415 の応答は数えません。データベースのエラー（503）も数えません。
+- ロック中は、API はデータベースを読まず、パスワードも確かめません。
+- 回数はメモリに保存し、メールアドレスは SHA-256 のハッシュで扱います。再起動すると消えます。API のコンテナごとに別々に数えるため、全クラウドの試行回数の合計はコンテナの数に応じて増えます。
+- メモリは 10,000 件のメールアドレスまで保持します。超えると、古いものから削除します。
 - ロードバランサーでの制限は、この設計には含みません。
 
 ### 6.9 SESSION_SECRET が設定されていないとき
@@ -518,16 +522,22 @@ Cookie: __Host-session=<signed value>
 | 対策 | 規則 |
 | --- | --- |
 | X-Origin-Verify | ヘルスの経路以外のすべての要求は、`ORIGIN_VERIFY_TOKEN` の値のヘッダーが必要（2 節） |
-| Origin の確認 | `POST`（`/auth/login` と `/auth/logout` を含む）は、`Origin` ヘッダーが `ALLOWED_ORIGIN` と一致する必要があります。`GET /auth/me` は確認しません。ブラウザは同じオリジンへの `GET` に `Origin` を付けないためです。Host ヘッダーでは比べません。フロントエンドの入口が Host を変えることがあるためです |
-| 内容の型 | `POST` の本文は `application/json` でなければなりません。フォームの送信は断ります |
-| メソッド | 認証があるとき、`/graphql` は `POST` だけを受け付けます |
-| CORS | オフ。ブラウザはフロントエンドの入口を通って API に届くので、別オリジンからのアクセスは要りません |
-| イントロスペクション | クラウドではオフ。ローカルの GraphiQL は `GRAPHIQL_ENABLED` で使えます |
-| クエリの深さ | 最大 10 段 |
-| 別名 | 1 つの操作で最大 15 個 |
-| 本文の大きさ | GraphQL は 100 KB。ログインは 4 KB |
-| 依存の検査 | イメージのビルドは `npm ci` の後に `npm audit --omit=dev --audit-level=high` を実行します。本番の依存に high 以上があると、ビルドが失敗します。ビルド引数 `AUDIT_LEVEL`（既定は `high`）で基準を変えられます |
+| Origin の確認 | `POST`（`/auth/login` と `/auth/logout` を含む）は、`Origin` ヘッダーが `ALLOWED_ORIGIN` と一致する必要があります。ない場合や違う場合は `403`。確認は `ALLOWED_ORIGIN` を設定したときだけ行い、`SESSION_SECRET` の有無は問いません。`GET` は確認しません。ブラウザは同じオリジンへの `GET` に `Origin` を付けないためです。Host ヘッダーでは比べません。フロントエンドの入口が Host を変えることがあるためです |
+| 内容の型 | `POST /graphql` と `POST /auth/login` は `application/json` が必要です。`charset` などのパラメーターは使えます。ほかの型は `415` |
+| メソッド | 認証を使うとき、`/graphql` は `POST` だけを受けます |
+| 本文より前のセッション確認 | 認証を使うとき、`/graphql` のセッションは本文を読む前に確認します |
+| CORS | 無効です。`Access-Control-*` ヘッダーは、`OPTIONS` を含めて返しません。ブラウザはオリジンをまたがず、フロントエンドの入口を通して API を呼びます |
+| バッチ | 無効です。JSON の配列の本文は拒否します |
+| イントロスペクション | `GRAPHIQL_ENABLED=true`（ローカルの開発）のときだけ有効です。それ以外では `__schema` と `__type` を拒否します。`__typename` は使えます |
+| 問い合わせの深さ | 最大 10 段。ルートのフィールドは 1 段目です。フラグメントの展開と、インラインフラグメントを数えます |
+| 別名 | 1 つの操作で最大 15 個。フラグメントの中の別名も数え、フラグメントは使われるたびに数えます |
+| 問い合わせの長さ | 1 つの問い合わせで最大 1,000 トークン（名前、括弧、値）。検証の前に解析の段階で止めます。同じフィールドを何千回も並べると、検証に非常に長い時間がかかるためです |
+| 本文の大きさ | GraphQL は 100 KB（超えると `413`）。読みながら数え、チャンク形式の本文も対象です。ログインは 4 KB |
+| 依存の検査 | イメージのビルドは `npm ci` の後に `npm audit --omit=dev --audit-level=high` を実行します。本番の依存関係に high 以上の脆弱性があるとビルドが失敗します。ビルド引数 `AUDIT_LEVEL`（既定は `high`）で変えられます |
 | ログインの試行回数 | 6.8 節 |
+
+- 深さ、別名、長さの制限は、すべてのモードで有効です。イントロスペクションは `GRAPHIQL_ENABLED=true` のとき以外は無効です。制限を超える問い合わせには、GraphQL のエラーを返します。深さと別名は `BAD_USER_INPUT`、長さは `GRAPHQL_PARSE_FAILED`、イントロスペクションは `GRAPHQL_VALIDATION_FAILED` です。
+- 循環するフラグメントや、互いに何度も展開するフラグメントも、速く応答します。各フラグメントは 1 回だけ測ります。
 
 ## 9. エラー
 
@@ -544,26 +554,25 @@ Cookie: __Host-session=<signed value>
 | `QUERY_TIMEOUT` | 本では出ない | 名前付きクエリだけ | パラメータを絞る |
 | `UNAUTHENTICATED` | `/graphql`、`/auth/me` | 有効なセッションがない。未ログイン、期限切れ、または利用者が無効 | ログイン画面を出す。入力は残し、ログイン後に戻す |
 | `INVALID_CREDENTIALS` | `/auth/login` | メールアドレスかパスワードが違う、または無効な利用者 | メッセージを出す。どちらが違ったかは言わない |
-| `LOCKED`（手順 3） | `/auth/login`（HTTP 429） | このメールアドレスで失敗が多すぎる | 15 分待つ |
+| `LOCKED` | `/auth/login`（HTTP 429） | このメールアドレスで失敗が多すぎる。`Retry-After` は待つ秒数 | `Retry-After` の秒数だけ待つ（最大 15 分） |
 
 コードのない応答：
 
-- `403` と `{"status": "forbidden"}`：`X-Origin-Verify` ヘッダーがない、または違う。
+- `403` と `{"status": "forbidden"}`：`X-Origin-Verify` ヘッダーがない、または違う。または `POST` の `Origin` がない、または違う（`ALLOWED_ORIGIN`）。
 - `400` と `BAD_USER_INPUT`：ログインの本文が、文字列の `email` と `password` を持つ JSON ではない。
 - `405` と `{"status": "method not allowed"}`、および `Allow` ヘッダー：パスが受け付けないメソッド（`/graphql` は `POST` だけ、`/auth/login` は `POST` だけ、`/auth/me` は `GET` だけ）。
 - `404` と `{"status": "not found"}`：知らない `/auth/*` のパス。または、セッションがあるときのほかのパス。
-- `413`：ログインの本文が 4 KB を超える。`415`：ログインの本文が `application/json` ではない。
+- `413`：ログインの本文が 4 KB を超える、または GraphQL の本文が 100 KB を超える。`415`：`/auth/login` または `POST /graphql` の本文が `application/json` ではない。
 - `503` と `{"status": "unavailable"}`：このクラウドのデータベースが、ログインやセッションの確認に答えられない。サーバーは、エラーのメッセージだけをログに出す。
-- `403`：`POST` の `Origin` がない、または `ALLOWED_ORIGIN` ではない（手順 3、予定）。
 
 ## 10. 設定
 
 | 変数 | 意味 | 既定 |
 | --- | --- | --- |
 | `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上。どのクラウドでも同じ値 | なし。`GRAPHIQL_ENABLED=true` のとき以外、未設定ではサーバーが起動しない（6.9 節） |
-| `ALLOWED_ORIGIN` | `POST` で許す唯一のオリジン。例：`https://app.example.com` | 未設定：Origin の確認なし |
+| `ALLOWED_ORIGIN` | `POST` で許す唯一のオリジン。例：`https://app.example.com`。`http` か `https` のオリジンだけで、パスや末尾の `/` は付けません | 未設定：Origin の確認なし |
 
-- どちらも起動時に `src/config.ts` で読みます。`SESSION_SECRET` は `.env.sample` と README に載せてあります。`ALLOWED_ORIGIN` は手順 3 で追加します。
+- どちらも起動時に `src/config.ts` で読みます。`SESSION_SECRET` と `ALLOWED_ORIGIN` は `.env.sample` と README に載せてあります。`SESSION_SECRET` があって `ALLOWED_ORIGIN` がないときは、起動時に警告します。
 - 基盤の設定で、2 つの値を各クラウドの API に渡す必要があります。クラウドの設定は、このリポジトリにはありません。
 
 ## 11. ローカルでの設定
@@ -596,9 +605,11 @@ Cookie: __Host-session=<signed value>
 | `migrations/0008_write_journal_actor.sql` | 新規（手書き） | `app.write_journal` の列 `actor` |
 | `migrations/models.snapshot.json`、`generated/schema.graphql` | 変更（生成） | 書籍 |
 | `src/data/service.ts` | 変更 | 存在しない日付（2027-02-30 など）を `BAD_USER_INPUT` で拒否する |
-| `src/auth/`（`password.ts`、`session.ts`、`users.ts`、`login.ts`。`limiter.ts` は手順 3） | 新規 | パスワード、Cookie、利用者、ログイン、試行回数の制限 |
+| `src/auth/`（`password.ts`、`session.ts`、`users.ts`、`login.ts`、`limiter.ts`） | 新規 | パスワード、Cookie、利用者、ログイン、試行回数の制限 |
+| `src/body.ts` | 新規 | サイズの上限付きで本文を読む（ログインと `/graphql`） |
+| `src/query-limits.ts` | 新規 | 深さ、別名、問い合わせの長さの制限 |
 | `src/server.ts` | 変更 | `/auth/*`、セッションの確認、GraphQL の設定 |
-| `src/config.ts`、`.env.sample` | 変更 | `SESSION_SECRET`、`ALLOWED_ORIGIN` |
+| `src/config.ts`、`.env.sample`、`compose.yaml` | 変更 | `SESSION_SECRET`、`ALLOWED_ORIGIN` |
 | `src/cluster.ts` | 変更 | 書き込みのメタ情報とジャーナルの `actor`。冪等キーの比べ方 |
 | `src/models/load.ts` | 変更 | 名前 `users` を予約する |
 | `src/hash-password.ts`、`package.json` | 新規、変更 | `npm run -s hash-password` |
@@ -614,6 +625,6 @@ Cookie: __Host-session=<signed value>
 
 1. 書籍：モデル、生成、テスト、ローカルの各ノードでの作成・読み取り・更新・削除（貸し出しを含む）。
 2. 利用者とログイン：利用者の表、パスワード、セッション、行為者、`/graphql` のセッションの確認、`user-set.sh`。
-3. 保護：Origin の確認、内容の型、イントロスペクション、深さ、別名、本文の大きさ、ログインの試行回数。
+3. 保護：Origin の確認、内容の型、イントロスペクション、深さ、別名、問い合わせの長さ、本文の大きさ、ログインの試行回数。
 4. 基盤：`SESSION_SECRET` と `ALLOWED_ORIGIN` を各クラウドに渡す（このリポジトリの外）。鍵がないとサーバーが起動しないので、手順 2 をクラウドにリリースする前に行う。
 5. 3 つのクラウドの開発環境での確認：無効な利用者の複製の遅れ、フロントエンドの入口を通したログイン、ブラウザが Cookie を送るか。

@@ -184,6 +184,16 @@ feature pull request), then stg (`dev` → `staging`), then prod (`staging`
    `/graphql` on a deployed endpoint, add it: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...`.
    Local compose does not set the token.
 
+   A `POST` needs an `Origin` header with the value of `ALLOWED_ORIGIN` of that
+   cloud, when it is set. `/graphql` also needs the session cookie when the
+   cloud has `SESSION_SECRET`:
+
+   ```bash
+   curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" \
+     -H 'Origin: https://<frontend>' -H 'Cookie: __Host-session=<value>' \
+     -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<endpoint>/graphql
+   ```
+
    and a write through an API outside the primary's cloud (README, "Check
    the APIs").
 
@@ -692,6 +702,18 @@ it), then `scripts/replication-setup.sh` (adds the table to replication). Until
 `api-role-setup.sh` has run, the default privileges give the API role write
 access to `app.users`. Run `api-role-setup.sh` again after any change to its
 grants; the revoke is in the same transaction as the grants.
+
+### A locked user or a 403 on login
+
+- After 5 failed logins for an email, that email gets `LOCKED` (HTTP 429) for
+  15 minutes, also with the right password. Wait 15 minutes (`Retry-After`), or
+  restart the API containers of that cloud. A restart clears the counters.
+- The counters are per API container. Each cloud counts on its own, and a
+  restart of one container does not clear the others.
+- If every login gets `403` with `{"status": "forbidden"}`, check
+  `ALLOWED_ORIGIN` on that cloud. It must be exactly the frontend's origin, for
+  example `https://app.example.com`, with no path and no trailing `/`. A `POST`
+  without this `Origin` is refused.
 
 ### Changing SESSION_SECRET
 

@@ -280,6 +280,7 @@ see also [.env.sample](../.env.sample):
 | `DB_SSLMODE` | `require`, or `verify-full` with `DB_SSL_CA_FILE` |
 | `GRAPHIQL_ENABLED` | `false` |
 | `ORIGIN_VERIFY_TOKEN` | The `ORIGIN_VERIFY_TOKEN` of the infrastructure (`.env.<env>`, from the secret store); the frontend entries send it in the `X-Origin-Verify` header. Unset: no check |
+| `ALLOWED_ORIGIN` | The frontend's origin, for example `https://app.example.com`; every `POST` must send it in `Origin`. Unset: no check |
 | `PEER_NODES` | The other nodes, e.g. `google,azure` on AWS |
 | `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | For each node in `PEER_NODES`: its database address reachable from this cloud (private DNS name), and the `app_api` password (the same secret as `DB_PASSWORD`) |
 | `WRITE_ACK_PEERS` | `1` (default) |
@@ -341,7 +342,7 @@ curl https://<endpoint>/healthz   # {"status":"ok","cloud":"<cloud>","version":"
 curl https://<endpoint>/readyz    # 200 when the database answers and is migrated
 ```
 
-When `ORIGIN_VERIFY_TOKEN` is set on a cloud, every request except `/`, `/healthz` and `/readyz` must carry the header `X-Origin-Verify` with that value, or the API answers `403`. The checks above need no header; to call `/graphql` on a deployed endpoint, add it: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...`. Local compose does not set the token.
+When `ORIGIN_VERIFY_TOKEN` is set on a cloud, every request except `/`, `/healthz` and `/readyz` must carry the header `X-Origin-Verify` with that value, or the API answers `403`. The checks above need no header; to call `/graphql` on a deployed endpoint, add it: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...`. Local compose does not set the token. A `POST` needs an `Origin` header with the cloud's `ALLOWED_ORIGIN` value when that is set; `/graphql` also needs the session cookie when the cloud has `SESSION_SECRET`: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" -H "Origin: https://<frontend>" -H "Cookie: __Host-session=<value>" -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<endpoint>/graphql`.
 
 Then create an item on one cloud and read it from another, as in the
 README's local test, and check the API logs for `Primary: <node> (epoch N)`.

@@ -166,3 +166,33 @@ describe("SESSION_SECRET", () => {
     expect(() => loadConfig(base)).not.toThrow();
   });
 });
+
+describe("ALLOWED_ORIGIN", () => {
+  test("is optional; empty counts as unset", () => {
+    expect(loadConfig(base).allowedOrigin).toBeUndefined();
+    expect(loadConfig({ ...base, ALLOWED_ORIGIN: "" }).allowedOrigin).toBeUndefined();
+  });
+
+  test("accepts an http or https origin", () => {
+    expect(loadConfig({ ...base, ALLOWED_ORIGIN: "https://app.example.com" }).allowedOrigin).toBe(
+      "https://app.example.com",
+    );
+    expect(loadConfig({ ...base, ALLOWED_ORIGIN: "http://localhost:3000" }).allowedOrigin).toBe(
+      "http://localhost:3000",
+    );
+  });
+
+  test.each([
+    "https://app.example.com/",
+    "https://app.example.com/path",
+    "https://app.example.com?x=1",
+    "https://APP.example.com",
+    "app.example.com",
+    "ftp://app.example.com",
+    "null",
+    " https://app.example.com",
+    "https://user@app.example.com",
+  ])("refuses %j at startup", (value) => {
+    expect(() => loadConfig({ ...base, ALLOWED_ORIGIN: value })).toThrow("ALLOWED_ORIGIN");
+  });
+});

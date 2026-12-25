@@ -22,7 +22,7 @@ AWS・Google Cloud・Azure に **アクティブ/アクティブ** でデプロ�
 - [はじめに](docs/getting-started.ja.md) — クラウドへの初回デプロイ
 - [運用](docs/operations.ja.md) — マイグレーション、リリース（環境ごとのブランチ）、レプリケーションの監視、障害対応、ノードの追加・削除、パスワード
 - [アーキテクチャ](docs/architecture.ja.md) — コンポーネント、データモデル、書き込みの経路、レプリケーション
-- [書籍管理アプリのサンプル](docs/books-app.ja.md) — 書籍の CRUD と貸し出し、利用者とログイン（実装済み）、保護（設計）
+- [書籍管理アプリのサンプル](docs/books-app.ja.md) — 書籍の CRUD と貸し出し、利用者とログイン、保護（実装済み）
 
 ## リポジトリの構成
 
@@ -167,6 +167,8 @@ printf '%s\n' 'local-example-password' | npm run -s hash-password \
   | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
 ```
 
+同じコマンドで `LOCAL_ALLOWED_ORIGIN`（例：`https://app.example.com`）も設定すると、Origin の確認も試せます。その場合は、`POST` のたびに `-H 'Origin: https://app.example.com'` を付けます。付けないと API は `403` を返します。
+
 ログインしたら、Cookie を送り返します。curl は平文の HTTP では `Secure` の Cookie を送らないので、
 `Set-Cookie` ヘッダーの `__Host-session` の値を手でコピーします：
 
@@ -239,6 +241,7 @@ API は環境変数から設定を読みます（`src/config.ts`）。[.env.samp
 | `GRAPHIQL_ENABLED` | `true` で `/graphql` に GraphiQL を提供（ローカル専用） |
 | `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上。どのクラウドでも同じ値にします。設定がないと API は起動しません（`GRAPHIQL_ENABLED=true` のときを除く。その場合はセッションを確認せず、`/auth/*` も提供しません）。ジョブのスクリプトには不要です。変更すると全員がログアウトします |
 | `ORIGIN_VERIFY_TOKEN` | 設定すると、`GET /`・`/healthz`・`/readyz` 以外のすべてのリクエストに、この値と同じ `X-Origin-Verify` ヘッダーが必要です。ない場合は `403` を返します。空なら確認しません（既定） |
+| `ALLOWED_ORIGIN` | 設定すると（例：`https://app.example.com`）、すべての `POST` に、この値と同じ `Origin` ヘッダーが必要です。ない場合は `403` を返します。`http` か `https` のオリジンだけです。空なら確認しません（既定） |
 | `APP_VERSION`      | イメージのコミット。ヘルスチェックの応答に含める（`Dockerfile` が設定。既定 `unknown`） |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | 自クラウドのデータベース |
 | `DB_SSLMODE`       | `disable`、`require`（既定）、`verify-full`         |
@@ -301,7 +304,7 @@ mutation {
 
 すべてのパスは `/api` を付けても同じように使えます（`/api/graphql` は `/graphql`、`/api/healthz` は `/healthz`、`/api` は `/`）。フロントエンドはこの接頭辞を使います。`ORIGIN_VERIFY_TOKEN` を設定すると、`/`・`/healthz`・`/readyz`（`/api` を付けた場合も含む）以外のパスには `X-Origin-Verify: <token>` ヘッダーが必要です。ない場合は `403` を返します。
 
-`SESSION_SECRET` があるときは、ほかのパスもセッションが必要です（なければ `401`、あれば `404`）。`/graphql` は、`POST` 以外のメソッドに `405` を返します。ログインの本文は 4 KB までです（超えると `413`）。ほかの Content-Type は `415` です。詳しくは [books-app.ja.md](docs/books-app.ja.md#6-利用者とログイン) を見てください。
+`SESSION_SECRET` があるときは、ほかのパスもセッションが必要です（なければ `401`、あれば `404`）。`/graphql` は、`POST` 以外のメソッドに `405` を返します。`/graphql` とログインは `application/json` だけを受けます（ほかは `415`）。本文は `/graphql` が 100 KB まで、ログインが 4 KB までです（超えると `413`）。`ALLOWED_ORIGIN` を設定すると、すべての `POST` にその `Origin` が必要です（ない場合は `403`）。ログインは、同じメールアドレスで 5 回失敗すると、そのメールアドレスを 15 分間ロックします（`LOCKED`、`429`、`Retry-After` 付き）。詳しくは [books-app.ja.md](docs/books-app.ja.md#6-利用者とログイン) を見てください。
 
 ヘルスチェックはどれも `{"status", "cloud", "version"}` を返します。`version` はイメージのビルド元の
 コミットで、すべてのクラウドで同じ版が動いているかの確認に使います。

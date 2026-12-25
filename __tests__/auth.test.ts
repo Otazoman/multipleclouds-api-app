@@ -447,3 +447,178 @@ describe("without SESSION_SECRET", () => {
     }
   });
 });
+
+describe("login attempt limit", () => {
+  const CAROL = "33333333-3333-4333-8333-333333333333";
+  const WRONG = "wrong password here";
+  const nodeCrypto = require("node:crypto") as typeof import("node:crypto");
+
+  /** Pool with the users; counts the queries; `down` fails every query; `delayMs` slows them. */
+  const countingPool = (rows: UserRow[], options: { down?: boolean; delayMs?: number } = {}) => {
+    const pool = {
+      calls: 0,
+      query: async (text: string, values: unknown[] = []) => {
+        pool.calls += 1;
+        if (options.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+        }
+        if (options.down) {
+          throw new Error("connection refused");
+        }
+        if (text.includes("WHERE email")) {
+          return { rows: rows.filter((u) => u.email === values[0]) };
+        }
+        return { rows: rows.filter((u) => u.id === values[0]) };
+      },
+    };
+    return pool;
+  };
+
+  let limitUsers: UserRow[];
+  beforeAll(async () => {
+    const hash = await hashPassword(PASSWORD);
+    limitUsers = [
+      { id: ALICE, email: "alice@example.com", display_name: "Example Alice", disabled: false, password_hash: hash },
+      { id: CAROL, email: "carol@example.com", display_name: "Example Carol", disabled: false, password_hash: hash },
+    ];
+  }, 30_000);
+
+  const withServer = async (
+    pool: ReturnType<typeof countingPool>,
+    run: (base: string) => Promise<void>,
+  ): Promise<void> => {
+    const { server, base } = await start({ pool: pool as unknown as Pool });
+    try {
+      await run(base);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  };
+
+  test("five failures lock the email: the sixth is 429 even with the right password", async () => {
+    await withServer(countingPool(limitUsers), async (base) => {
+      for (let i = 0; i < 5; i++) {
+        expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(401);
+      }
+      const res = await login(base, "/auth/login", "alice@example.com", PASSWORD);
+      expect(res.status).toBe(429);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("set-cookie")).toBeNull();
+      const retryAfter = Number(res.headers.get("retry-after"));
+      expect(retryAfter).toBeGreaterThan(890);
+      expect(retryAfter).toBeLessThanOrEqual(900);
+      expect(await res.json()).toEqual({
+        errors: [{ message: "Too many failed login attempts. Try again later.", extensions: { code: "LOCKED" } }],
+      });
+    });
+  });
+
+  test("while locked, neither the database nor scrypt is used", async () => {
+    const pool = countingPool(limitUsers);
+    await withServer(pool, async (base) => {
+      for (let i = 0; i < 5; i++) {
+        await login(base, "/auth/login", "alice@example.com", WRONG);
+      }
+      const scrypt = jest.spyOn(nodeCrypto, "scrypt");
+      try {
+        const callsBefore = pool.calls;
+        for (const password of [PASSWORD, WRONG]) {
+          expect((await login(base, "/auth/login", "alice@example.com", password)).status).toBe(429);
+        }
+        expect(pool.calls).toBe(callsBefore);
+        expect(scrypt).not.toHaveBeenCalled();
+      } finally {
+        scrypt.mockRestore();
+      }
+    });
+  });
+
+  test("another email is not locked", async () => {
+    await withServer(countingPool(limitUsers), async (base) => {
+      for (let i = 0; i < 5; i++) {
+        await login(base, "/auth/login", "alice@example.com", WRONG);
+      }
+      expect((await login(base, "/auth/login", "carol@example.com", PASSWORD)).status).toBe(200);
+    });
+  });
+
+  test("unknown emails are counted the same way", async () => {
+    await withServer(countingPool(limitUsers), async (base) => {
+      for (let i = 0; i < 5; i++) {
+        expect((await login(base, "/auth/login", "nobody@example.com", WRONG)).status).toBe(401);
+      }
+      expect((await login(base, "/auth/login", "nobody@example.com", WRONG)).status).toBe(429);
+    });
+  });
+
+  test("answers 400, 413 and 415 do not count", async () => {
+    await withServer(countingPool(limitUsers), async (base) => {
+      for (let i = 0; i < 10; i++) {
+        await fetch(`${base}/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: json({ email: "alice@example.com" }),
+        });
+        await fetch(`${base}/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: "alice@example.com",
+        });
+        await fetch(`${base}/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: json({ email: "alice@example.com", password: "x".repeat(5000) }),
+        });
+      }
+      for (let i = 0; i < 4; i++) {
+        expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(401);
+      }
+      expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(401);
+      expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(429);
+    });
+  });
+
+  test("a success clears the failures", async () => {
+    await withServer(countingPool(limitUsers), async (base) => {
+      for (let i = 0; i < 4; i++) {
+        await login(base, "/auth/login", "alice@example.com", WRONG);
+      }
+      expect((await login(base, "/auth/login", "alice@example.com", PASSWORD)).status).toBe(200);
+      for (let i = 0; i < 4; i++) {
+        expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(401);
+      }
+    });
+  });
+
+  test("a database error does not count as a failed login", async () => {
+    const down = countingPool(limitUsers, { down: true });
+    await withServer(down, async (base) => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        for (let i = 0; i < 10; i++) {
+          expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(503);
+        }
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+    // The same server with a working database: five more failures are allowed.
+    const working = countingPool(limitUsers);
+    await withServer(working, async (base) => {
+      for (let i = 0; i < 5; i++) {
+        expect((await login(base, "/auth/login", "alice@example.com", WRONG)).status).toBe(401);
+      }
+    });
+  });
+
+  test("parallel requests: exactly five are checked, the rest are refused", async () => {
+    await withServer(countingPool(limitUsers, { delayMs: 20 }), async (base) => {
+      const answers = await Promise.all(
+        Array.from({ length: 20 }, () => login(base, "/auth/login", "alice@example.com", WRONG)),
+      );
+      const statuses = answers.map((res) => res.status);
+      expect(statuses.filter((s) => s === 401)).toHaveLength(5);
+      expect(statuses.filter((s) => s === 429)).toHaveLength(15);
+    });
+  });
+});

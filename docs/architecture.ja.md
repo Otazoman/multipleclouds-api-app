@@ -46,7 +46,10 @@
 | --- | --- |
 | `src/index.ts` | 設定の読み込み、ノードごとのコネクションプールの作成、サーバーの起動、`SIGTERM` / `SIGINT` での正常終了 |
 | `src/config.ts` | 環境変数の読み込みと検証。設定に誤りがあるコンテナは起動時に失敗する |
-| `src/server.ts` | HTTP サーバー：`/`・`/healthz`（liveness）、`/readyz`（自クラウドの DB の readiness。マイグレーションの適用を含む）、`/graphql`。`/api` で始まるパスも同じに扱い、`ORIGIN_VERIFY_TOKEN` が設定されていると、ヘルスチェック以外のパスに `X-Origin-Verify` ヘッダーを要求。`SESSION_SECRET` が設定されていると、`/auth/*` を提供し、ヘルスチェック以外のほかのパスにセッションを要求 |
+| `src/server.ts` | HTTP サーバー：`/`・`/healthz`（liveness）、`/readyz`（自クラウドの DB の readiness。マイグレーションの適用を含む）、`/graphql`。`/api` で始まるパスも同じに扱い、`ORIGIN_VERIFY_TOKEN` が設定されていると、ヘルスチェック以外のパスに `X-Origin-Verify` ヘッダーを要求。`ALLOWED_ORIGIN` が設定されていると、すべての `POST` にその `Origin` を要求。`SESSION_SECRET` が設定されていると、`/auth/*` を提供し、ヘルスチェック以外のほかのパスにセッションを要求。`/graphql` は 100 KB までの JSON だけを受け、CORS とバッチは無効、イントロスペクションは GraphiQL が有効なときだけ使える |
+| `src/body.ts` | 本文をサイズの上限付きで読む（ログインと `/graphql`） |
+| `src/query-limits.ts` | 問い合わせの制限：1 つの操作で深さ 10 段、別名 15 個まで（フラグメントを含む）。1 つの問い合わせで 1,000 トークンまで |
+| `src/auth/limiter.ts` | メールアドレスごとのログインの試行回数（メモリ内）：5 回の失敗で 15 分ロック |
 | `src/auth/` | ログインとセッション：`password.ts`（scrypt のハッシュ）、`session.ts`（署名つき Cookie）、`users.ts`（`app.users` の読み取り）、`login.ts`（`/auth/*` とセッションの確認） |
 | `src/hash-password.ts` | `npm run -s hash-password`：パスワードを尋ね、そのハッシュを表示する。`scripts/user-set.sh` に渡す |
 | `src/cluster.ts` | 書き込みの経路：プライマリの特定（`ClusterState`）、プライマリでのトランザクション実行、変更履歴への記録、冪等キーの処理、確認待ち（`PrimaryWriter`） |
@@ -191,7 +194,10 @@ DDL はレプリケーションされません。各マイグレーションは 
 - **行為者。** セッションの利用者の ID はリクエストのコンテキストを通って、すべての書き込みに渡されます。
   `PrimaryWriter` がそれをジャーナルに記録します（`WriteMeta.actor`）。
 
-API の詳細は [books-app.ja.md](books-app.ja.md#6-利用者とログイン) を見てください。
+- **試行回数の制限。** 同じメールアドレスで 5 回ログインに失敗すると、そのメールアドレスを 15 分間ロックします。回数はメモリに保存し、API のコンテナごとに別々です（`src/auth/limiter.ts`）。
+- **要求の確認。** `POST` には `ALLOWED_ORIGIN` のオリジンが必要です。`/graphql` は 100 KB までの JSON だけを受け、セッションは本文を読む前に確認します（`src/server.ts`）。
+
+エンドポイントの詳細は [books-app.ja.md](books-app.ja.md#6-利用者とログイン)、保護の規則は [books-app.ja.md](books-app.ja.md#8-保護) を見てください。
 
 ## データベースのロール
 
