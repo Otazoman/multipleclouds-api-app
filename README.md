@@ -22,6 +22,7 @@ databases replicate to each other with bidirectional logical replication.
 - [Getting started](docs/getting-started.md) — first deployment to the clouds
 - [Operations](docs/operations.md) — migrations, releases (branches per environment), replication monitoring, outages, adding / removing nodes, passwords
 - [Architecture](docs/architecture.md) — components, data model, write routing, replication
+- [Books app sample](docs/books-app.md) — design (not implemented yet): books CRUD and lending, login, protection, errors
 
 ## Repository layout
 
