@@ -51,7 +51,10 @@ the others are reset and copied from it ([operations.md](operations.md),
 | --- | --- |
 | `src/index.ts` | Loads the configuration, creates one connection pool per node, starts the server, closes cleanly on `SIGTERM` / `SIGINT` |
 | `src/config.ts` | Reads and validates environment variables; a misconfigured container fails at startup |
-| `src/server.ts` | HTTP server: `/`, `/healthz` (liveness), `/readyz` (readiness of this cloud's database, including its migrations), `/graphql`; the `/api` prefix is accepted for every path; with `ORIGIN_VERIFY_TOKEN` set, every path except the health endpoints requires the `X-Origin-Verify` header; with `SESSION_SECRET` set, `/auth/*` is served and every other path needs a session |
+| `src/server.ts` | HTTP server: `/`, `/healthz` (liveness), `/readyz` (readiness of this cloud's database, including its migrations), `/graphql`; the `/api` prefix is accepted for every path; with `ORIGIN_VERIFY_TOKEN` set, every path except the health endpoints requires the `X-Origin-Verify` header; with `ALLOWED_ORIGIN` set, every `POST` requires that `Origin`; with `SESSION_SECRET` set, `/auth/*` is served and every other path needs a session; `/graphql` takes JSON up to 100 KB, has no CORS and no batching, and no introspection unless GraphiQL is on |
+| `src/body.ts` | Reads a request body with a size limit (login and `/graphql`) |
+| `src/query-limits.ts` | Query limits: at most 10 levels of depth and 15 aliases per operation, fragments included, and 1,000 tokens per query |
+| `src/auth/limiter.ts` | Login attempts per email, in memory: 5 failures lock the email for 15 minutes |
 | `src/auth/` | Login and sessions: `password.ts` (scrypt hashes), `session.ts` (signed cookie), `users.ts` (reads `app.users`), `login.ts` (`/auth/*` and the session check) |
 | `src/hash-password.ts` | `npm run -s hash-password`: asks for a password and prints its hash, for `scripts/user-set.sh` |
 | `src/cluster.ts` | Write routing: finds the primary (`ClusterState`), runs write transactions on it, records them in the journal, handles idempotency keys and waits for the confirmation (`PrimaryWriter`) |
@@ -222,7 +225,14 @@ subscription that is disabled or has stopped receiving
   every write, so `PrimaryWriter` records it in the journal
   (`WriteMeta.actor`).
 
-Details and the endpoints: [books-app.md](books-app.md#6-users-and-login).
+- **Attempt limit.** After 5 failed logins for an email, the email is locked for
+  15 minutes. The counters are in memory, per API container (`src/auth/limiter.ts`).
+- **Request checks.** `POST` needs the configured `ALLOWED_ORIGIN`. `/graphql`
+  needs JSON of at most 100 KB, and the session is checked before the body is read
+  (`src/server.ts`).
+
+Details and the endpoints: [books-app.md](books-app.md#6-users-and-login), and
+the protection rules in [books-app.md](books-app.md#8-protection).
 
 ## Database roles
 

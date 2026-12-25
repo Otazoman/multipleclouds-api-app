@@ -31,6 +31,11 @@ export interface AppConfig {
    */
   originVerifyToken?: string;
   /**
+   * The one Origin that POST requests must send (ALLOWED_ORIGIN, an http(s)
+   * origin such as https://app.example.com); unset disables the check.
+   */
+  allowedOrigin?: string;
+  /**
    * Key that signs session cookies (SESSION_SECRET, at least 32 bytes).
    * Unset: sessions are not checked. requireSessionSecret decides whether
    * that is allowed.
@@ -79,6 +84,23 @@ const DEFAULT_JOURNAL_RETENTION_DAYS = 30;
 const DEFAULT_MAX_SLOT_WAL_BYTES = 1024 * 1024 * 1024; // 1 GiB
 const DEFAULT_MAX_RECEIVE_DELAY_MINUTES = 10;
 const MIN_SESSION_SECRET_BYTES = 32;
+
+/** Must be exactly an origin: scheme, host and optional port, no path. */
+const originOf = (name: string, value: string): string => {
+  let origin: string | undefined;
+  try {
+    const url = new URL(value);
+    origin = url.protocol === "http:" || url.protocol === "https:" ? url.origin : undefined;
+  } catch {
+    origin = undefined;
+  }
+  if (origin !== value) {
+    throw new Error(
+      `Environment variable ${name} must be an http or https origin, for example https://app.example.com`,
+    );
+  }
+  return value;
+};
 
 type Env = Record<string, string | undefined>;
 
@@ -217,6 +239,7 @@ export const loadConfig = (env: Env = process.env): AppConfig => {
     port: integer(env, "PORT", DEFAULT_PORT),
     graphiql: env.GRAPHIQL_ENABLED === "true",
     originVerifyToken: env.ORIGIN_VERIFY_TOKEN || undefined,
+    allowedOrigin: env.ALLOWED_ORIGIN ? originOf("ALLOWED_ORIGIN", env.ALLOWED_ORIGIN) : undefined,
     sessionSecret,
     db,
     peers,

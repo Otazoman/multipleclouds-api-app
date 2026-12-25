@@ -159,6 +159,14 @@ gh pr create --base dev --title "<変更内容>" --body "<理由、マイグレ�
 
    `ORIGIN_VERIFY_TOKEN` を設定しているクラウドでは、`/`・`/healthz`・`/readyz` 以外のリクエストに `X-Origin-Verify` ヘッダーが必要です（ない場合は `403`）。上のヘルスチェックはヘッダーなしで使えます。デプロイ済みのエンドポイントで `/graphql` を呼ぶときは、`curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...` のようにヘッダーを付けます。ローカルの compose ではトークンを設定しません。
 
+   `POST` には、`ALLOWED_ORIGIN` を設定しているクラウドでは、その値と同じ `Origin` ヘッダーが必要です。`/graphql` は、`SESSION_SECRET` があるクラウドではセッションの Cookie も必要です：
+
+   ```bash
+   curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" \
+     -H 'Origin: https://<frontend>' -H 'Cookie: __Host-session=<value>' \
+     -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<endpoint>/graphql
+   ```
+
    プライマリ以外のクラウドの API からの書き込みも確認します（README の「API を確認する」）。
 
 4. 一部のクラウドだけ失敗した場合は、原因を直してそのクラウドのビルドを再実行します（CodeBuild、
@@ -584,6 +592,12 @@ scripts/user-set.sh enable user@example.com     # disable を元に戻す
 （API のロールは `app.users` を読めますが、書けません）、次に `scripts/replication-setup.sh`（表を複製に加える）。
 `api-role-setup.sh` を実行するまでは、既定の権限により API のロールは `app.users` に書けます。権限を変えたら
 `api-role-setup.sh` を再実行してください。権限の付与と取り消しは同じトランザクションで行われます。
+
+### ロックされた利用者と、ログインの 403
+
+- 同じメールアドレスで 5 回ログインに失敗すると、そのメールアドレスは 15 分間 `LOCKED`（HTTP 429）になります。正しいパスワードでも同じです。15 分待つ（`Retry-After`）か、そのクラウドの API のコンテナを再起動します。再起動すると回数は消えます。
+- 回数は API のコンテナごとに別々です。クラウドごとに別々に数え、1 つのコンテナを再起動しても、ほかは消えません。
+- どのログインも `{"status": "forbidden"}` の `403` になる場合は、そのクラウドの `ALLOWED_ORIGIN` を確認します。フロントエンドのオリジンと完全に一致する必要があります（例：`https://app.example.com`。パスや末尾の `/` は付けません）。この `Origin` のない `POST` は拒否されます。
 
 ### SESSION_SECRET の変更
 

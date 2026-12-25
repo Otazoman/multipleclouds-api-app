@@ -130,9 +130,11 @@ silently diverge the databases.
 | --- | --- |
 | `src/index.ts` | Entry point: config, pool, server, graceful shutdown |
 | `src/config.ts` | Environment variables (validated at startup) |
-| `src/server.ts` | HTTP server: health endpoints and `/graphql` |
+| `src/server.ts` | HTTP server: health endpoints, `/graphql`, the Origin check and the request limits |
+| `src/body.ts` | Request body reader with a size limit (login and `/graphql`) |
+| `src/query-limits.ts` | Limits on depth, aliases and length of GraphQL queries |
 | `src/cluster.ts` | Write routing: primary lookup, write transactions, commit confirmation, actor in the journal |
-| `src/auth/` | Login and sessions: scrypt passwords, signed session cookies, `app.users` reads, `/auth/*` and the session check |
+| `src/auth/` | Login and sessions: scrypt passwords, signed session cookies, `app.users` reads, `/auth/*`, the session check and the login attempt limit (`limiter.ts`) |
 | `src/hash-password.ts` | `npm run -s hash-password`: prints a password hash for `scripts/user-set.sh` |
 | `src/prune.ts` | Journal pruning job (`node dist/prune.js`), scheduled by the infrastructure |
 | `src/replication-check.ts` | Replication check job (`node dist/replication-check.js`), scheduled by the infrastructure |

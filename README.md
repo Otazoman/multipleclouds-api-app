@@ -22,7 +22,7 @@ databases replicate to each other with bidirectional logical replication.
 - [Getting started](docs/getting-started.md) — first deployment to the clouds
 - [Operations](docs/operations.md) — migrations, releases (branches per environment), replication monitoring, outages, adding / removing nodes, passwords
 - [Architecture](docs/architecture.md) — components, data model, write routing, replication
-- [Books app sample](docs/books-app.md) — books CRUD and lending, users and login (implemented); protection (design)
+- [Books app sample](docs/books-app.md) — books CRUD and lending, users and login, protection (implemented)
 
 ## Repository layout
 
@@ -171,6 +171,8 @@ printf '%s\n' 'local-example-password' | npm run -s hash-password \
   | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
 ```
 
+To also try the Origin rule, set `LOCAL_ALLOWED_ORIGIN` (for example `https://app.example.com`) in the same command. Then every `POST` needs `-H 'Origin: https://app.example.com'`; without it the API answers `403`.
+
 Log in, then send the cookie back. Curl does not send `Secure` cookies over
 plain HTTP, so copy the `__Host-session` value from the `Set-Cookie` header:
 
@@ -244,6 +246,7 @@ from each cloud's secret store.
 | `PORT`             | Listening port (default `8080`)                     |
 | `GRAPHIQL_ENABLED` | `true` serves GraphiQL on `/graphql` (local only)   |
 | `ORIGIN_VERIFY_TOKEN` | When set, every request except `GET /`, `/healthz` and `/readyz` must send the header `X-Origin-Verify` with this exact value, otherwise `403`. Empty: no check (default) |
+| `ALLOWED_ORIGIN` | When set (for example `https://app.example.com`), every `POST` must send an `Origin` header with exactly this value, otherwise `403`. Only `http` or `https` origins. Empty: no check (default) |
 | `APP_VERSION`      | Commit of the image, returned by the health endpoints (set by the `Dockerfile`; default `unknown`) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | This cloud's database |
 | `DB_SSLMODE`       | `disable`, `require` (default) or `verify-full`     |
@@ -309,7 +312,7 @@ hand).
 
 Every path also works with a `/api` prefix: `/api/graphql` is `/graphql`, `/api/healthz` is `/healthz`, and `/api` is `/`. The frontends use this prefix. When `ORIGIN_VERIFY_TOKEN` is set, every path except `/`, `/healthz` and `/readyz` (with or without `/api`) needs the header `X-Origin-Verify: <token>`; otherwise the API answers `403`.
 
-With `SESSION_SECRET`, every other path needs a session too (`401` without one, `404` with one). Other methods on `/graphql` get `405`. Login is limited to 4 KB of JSON (`413` above that, `415` for another content type). See [books-app.md](docs/books-app.md#6-users-and-login).
+With `SESSION_SECRET`, every other path needs a session too (`401` without one, `404` with one). Other methods on `/graphql` get `405`. `/graphql` and login accept only `application/json` (`415` otherwise). The body is limited to 100 KB for `/graphql` and 4 KB for login (`413` above that). With `ALLOWED_ORIGIN` set, every `POST` needs that `Origin` (`403` otherwise). Login is locked for an email after 5 failed attempts (`LOCKED`, `429`, with `Retry-After`). See [books-app.md](docs/books-app.md#6-users-and-login).
 
 Every health endpoint returns `{"status", "cloud", "version"}`; `version`
 is the commit the image was built from, to check that every cloud runs the

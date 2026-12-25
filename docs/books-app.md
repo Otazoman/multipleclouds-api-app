@@ -2,7 +2,7 @@
 
 [日本語](books-app.ja.md)
 
-> **Status: The books table and API, users and login, and the dependency audit are implemented; hardening is design.**
+> **Status: Everything on this page is implemented in this repository. The cloud settings (section 10) and the check on the clouds are not.**
 > This page is the specification of the sample. Sections are written in the present tense.
 > When a part is implemented, change its state below.
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | Books table and API | implemented |
 | Users and login | implemented |
-| Hardening | planned |
+| Hardening | implemented |
 | Dependency audit in the image build | implemented |
 
 ## 1. Purpose and scope
@@ -46,8 +46,8 @@ Browser (React app: pages on /, API calls on /api/*)
   v
 API of the same cloud
   1. X-Origin-Verify                    (ORIGIN_VERIFY_TOKEN)
-  2. Origin check and /auth/*           (JSON only; no GraphQL)
-  3. Session check for /graphql         (SESSION_SECRET)
+  2. Origin check for POST              (ALLOWED_ORIGIN)
+  3. /auth/* and the session check      (SESSION_SECRET)
   4. GraphQL: reads from this cloud's database, writes to the primary
 ```
 
@@ -438,12 +438,13 @@ scripts/user-set.sh enable user@example.com
 
 | Path | Method | Input | Success | Failure |
 | --- | --- | --- | --- | --- |
-| `/auth/login` | POST | JSON `{email, password}` | 200 with `user` and a session cookie | 401 `INVALID_CREDENTIALS`; 400 `BAD_USER_INPUT`; 415; 413; 429 `LOCKED` (step 3) |
+| `/auth/login` | POST | JSON `{email, password}` | 200 with `user` and a session cookie | 401 `INVALID_CREDENTIALS`; 400 `BAD_USER_INPUT`; 415; 413; 429 `LOCKED` with `Retry-After` (section 6.8) |
 | `/auth/logout` | POST | none | 204; the cookie is cleared | none |
 | `/auth/me` | GET | session cookie | 200 with `user` | 401 `UNAUTHENTICATED` |
 
 - All paths also work with the `/api` prefix, for example `/api/auth/login`.
 - The body must be JSON. The login body is limited to 4 KB (`413`); another content type gets `415`.
+- A `429` response has a `Retry-After` header (seconds) and `cache-control: no-store`.
 - Errors use the GraphQL error shape, so clients read one format.
 
 Login:
@@ -515,12 +516,23 @@ Logout returns `204 No Content` and sends a cookie with `Max-Age=0`.
 ### 6.8 Login attempts
 
 - After 5 failed logins for the same email, further logins for that email get
-  `LOCKED` (HTTP 429) for 15 minutes. Unknown emails are counted too. The
-  message does not say whether an account exists.
-- The counters are kept in memory. A restart clears them. Each API container
-  counts on its own, so the total number of tries grows with the number of
-  containers in all clouds.
-- The memory is capped. The oldest entries are dropped first.
+  `LOCKED` (HTTP 429) for 15 minutes, also with the right password. The lock
+  ends 15 minutes after the fifth failure. The response has a `Retry-After`
+  header in seconds.
+- Unknown emails are counted too. The message does not say whether an account
+  exists.
+- Failures older than 15 minutes do not count. A success clears the count.
+  Requests refused while locked do not extend the lock.
+- A login that passes the request checks counts at once, before the password
+  is checked. Parallel requests therefore cannot get more than 5 tries together.
+- Answers 400, 413 and 415 do not count. A database error (503) does not count
+  either.
+- While locked, the API does not read the database and does not check the
+  password.
+- The counters are kept in memory, per email as a SHA-256 hash. A restart clears
+  them. Each API container counts on its own, so the total number of tries grows
+  with the number of containers in all clouds.
+- The memory is capped at 10,000 emails. The oldest are dropped first.
 - Limits at the load balancer are not part of this design.
 
 ### 6.9 When SESSION_SECRET is not set
@@ -553,16 +565,26 @@ Logout returns `204 No Content` and sends a cookie with `Max-Age=0`.
 | Measure | Rule |
 | --- | --- |
 | X-Origin-Verify | Every request except the health paths needs the header with the value of `ORIGIN_VERIFY_TOKEN` (section 2) |
-| Origin check | `POST` requests, including `/auth/login` and `/auth/logout`, need an `Origin` header equal to `ALLOWED_ORIGIN`. `GET /auth/me` is not checked, because browsers send no `Origin` header on a same-origin `GET`. The check compares with the configured value, not with the Host header, because the frontend entry may change the Host |
-| Content type | `POST` bodies must be `application/json`. Form posts are refused |
+| Origin check | `POST` requests, including `/auth/login` and `/auth/logout`, need an `Origin` header equal to `ALLOWED_ORIGIN`; otherwise `403`. The check runs only when `ALLOWED_ORIGIN` is set, with or without `SESSION_SECRET`. `GET` is not checked, because browsers send no `Origin` header on a same-origin `GET`. The check compares with the configured value, not with the Host header, because the frontend entry may change the Host |
+| Content type | `POST /graphql` and `POST /auth/login` need `application/json`; parameters such as `charset` are allowed. Other types get `415` |
 | Methods | With authentication on, `/graphql` accepts `POST` only |
-| CORS | Off. Browsers reach the API through the frontend entry, not across origins |
-| Introspection | Off in the clouds. Local GraphiQL stays available with `GRAPHIQL_ENABLED` |
-| Query depth | At most 10 levels |
-| Aliases | At most 15 aliases in one operation |
-| Body size | GraphQL: 100 KB. Login: 4 KB |
+| Session before body | With authentication on, the session of `/graphql` is checked before the body is read |
+| CORS | Off: no `Access-Control-*` headers, also on `OPTIONS`. Browsers reach the API through the frontend entry, not across origins |
+| Batching | Off: a body that is a JSON array is refused |
+| Introspection | Off unless `GRAPHIQL_ENABLED=true` (local development). When off, `__schema` and `__type` are refused; `__typename` stays allowed |
+| Query depth | At most 10 levels. A root field is level 1. Fragment spreads and inline fragments are followed |
+| Aliases | At most 15 aliases in one operation, fragments included. A fragment counts each time it is spread |
+| Query length | At most 1,000 tokens (names, braces, values) in one query. The parser stops there, before validation, which takes very long for thousands of repeated fields |
+| Body size | GraphQL: 100 KB (`413`), counted while the body is read, also for a chunked body. Login: 4 KB |
 | Dependency audit | The image build runs `npm audit --omit=dev --audit-level=high` after `npm ci`. A high or critical finding in a production dependency fails the build. The build argument `AUDIT_LEVEL` (default `high`) changes the level |
 | Login attempts | Section 6.8 |
+
+- The limits on depth, aliases and length apply in every mode; introspection is
+  off unless `GRAPHIQL_ENABLED=true`. A query that breaks one is answered with a
+  GraphQL error: `BAD_USER_INPUT` for depth and aliases, `GRAPHQL_PARSE_FAILED`
+  for the length, `GRAPHQL_VALIDATION_FAILED` for introspection.
+- Cyclic fragments and fragments that spread each other many times are answered
+  quickly: each fragment is measured once.
 
 ## 9. Errors
 
@@ -579,27 +601,26 @@ Logout returns `204 No Content` and sends a cookie with `Max-Age=0`.
 | `QUERY_TIMEOUT` | Not raised by books | Named queries only | Narrow the parameters |
 | `UNAUTHENTICATED` | `/graphql`, `/auth/me` | No valid session: not logged in, expired, or the user is disabled | Show the login page; keep the input so it can be restored after login |
 | `INVALID_CREDENTIALS` | `/auth/login` | Wrong email or password, or a disabled user | Show the message; do not say which part was wrong |
-| `LOCKED` (step 3) | `/auth/login` (HTTP 429) | Too many failed logins for this email | Wait 15 minutes |
+| `LOCKED` | `/auth/login` (HTTP 429) | Too many failed logins for this email. `Retry-After` gives the seconds to wait | Wait for `Retry-After` (at most 15 minutes) |
 
 Responses without a code:
 
-- `403` with `{"status": "forbidden"}`: the `X-Origin-Verify` header is missing or wrong.
+- `403` with `{"status": "forbidden"}`: the `X-Origin-Verify` header is missing or wrong, or a `POST` has no `Origin` or another one (`ALLOWED_ORIGIN`).
 - `400` with `BAD_USER_INPUT`: the login body is not JSON with string `email` and `password`.
 - `405` with `{"status": "method not allowed"}` and an `Allow` header: a method that the path does not accept (`/graphql` other than `POST`, `/auth/login` other than `POST`, `/auth/me` other than `GET`).
 - `404` with `{"status": "not found"}`: an unknown `/auth/*` path, or any other path with a session.
-- `413`: the login body is larger than 4 KB. `415`: the login body is not `application/json`.
+- `413`: the login body is larger than 4 KB, or the GraphQL body is larger than 100 KB. `415`: the body of `/auth/login` or `POST /graphql` is not `application/json`.
 - `503` with `{"status": "unavailable"}`: this cloud's database cannot answer the login or the session check. The server logs the error message only.
-- `403`: a `POST` request whose `Origin` is missing or not `ALLOWED_ORIGIN` (step 3, planned).
 
 ## 10. Settings
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `SESSION_SECRET` | Key that signs session cookies. At least 32 bytes. The same value in every cloud | None. The server does not start without it, except with `GRAPHIQL_ENABLED=true` (section 6.9) |
-| `ALLOWED_ORIGIN` | The one origin allowed for `POST` requests, for example `https://app.example.com` | Not set: no Origin check |
+| `ALLOWED_ORIGIN` | The one origin allowed for `POST` requests, for example `https://app.example.com`. An `http` or `https` origin only: no path, no trailing slash | Not set: no Origin check |
 
 - Both are read at startup, in `src/config.ts`. `SESSION_SECRET` is listed in
-  `.env.sample` and the README. `ALLOWED_ORIGIN` comes in step 3.
+  `.env.sample` and the README. The server warns at startup when `SESSION_SECRET` is set and `ALLOWED_ORIGIN` is not.
 - The infrastructure must pass both values to each cloud's API. The cloud
   settings are not in this repository.
 
@@ -633,9 +654,11 @@ After implementation, the usual steps apply. The commands are in the README
 | `migrations/0008_write_journal_actor.sql` | new (hand-written) | Column `actor` in `app.write_journal` |
 | `migrations/models.snapshot.json`, `generated/schema.graphql` | changed (generated) | Books |
 | `src/data/service.ts` | changed | Impossible dates (such as 2027-02-30) are refused with `BAD_USER_INPUT` |
-| `src/auth/` (`password.ts`, `session.ts`, `users.ts`, `login.ts`; `limiter.ts` in step 3) | new | Passwords, cookies, users, login, attempt limit |
+| `src/auth/` (`password.ts`, `session.ts`, `users.ts`, `login.ts`, `limiter.ts`) | new | Passwords, cookies, users, login, attempt limit |
+| `src/body.ts` | new | Reads a request body with a size limit (login and `/graphql`) |
+| `src/query-limits.ts` | new | Limits on depth, aliases and query length |
 | `src/server.ts` | changed | `/auth/*`, session check, GraphQL options |
-| `src/config.ts`, `.env.sample` | changed | `SESSION_SECRET`, `ALLOWED_ORIGIN` |
+| `src/config.ts`, `.env.sample`, `compose.yaml` | changed | `SESSION_SECRET`, `ALLOWED_ORIGIN` |
 | `src/cluster.ts` | changed | `actor` in the write meta and journal; idempotency comparison |
 | `src/models/load.ts` | changed | Reserve the name `users` |
 | `src/hash-password.ts`, `package.json` | new, changed | `npm run -s hash-password` |
@@ -651,6 +674,6 @@ Order of implementation:
 
 1. Books: the model, generation, tests, and create, read, update and delete on the local nodes, including lending.
 2. Users and login: the users table, passwords, sessions, the actor, the session check on `/graphql`, and `user-set.sh`.
-3. Protection: Origin check, content type, introspection, depth, aliases, body size, login attempts.
+3. Protection: Origin check, content type, introspection, depth, aliases, query length, body size, login attempts.
 4. Infrastructure: pass `SESSION_SECRET` and `ALLOWED_ORIGIN` to the clouds (outside this repository). Do this before step 2 is released to a cloud, because the server does not start without the key.
 5. Dev check on the three clouds: replication delay for a disabled user, login through the frontend entry, cookies sent by the browser.

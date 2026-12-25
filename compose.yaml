@@ -28,6 +28,8 @@ x-api: &api
     # Empty by default: GraphiQL works without login. Set LOCAL_SESSION_SECRET
     # (at least 32 bytes) to turn on login, e.g. LOCAL_SESSION_SECRET=... docker compose up -d
     SESSION_SECRET: ${LOCAL_SESSION_SECRET:-}
+    # Origin of the frontend for POST requests (empty: no check). Set it together with LOCAL_SESSION_SECRET.
+    ALLOWED_ORIGIN: ${LOCAL_ALLOWED_ORIGIN:-}
     # The other nodes (writes go to the primary; scripts/switchover.sh).
     # Each API reads only the DB_<NODE>_* of the nodes in its PEER_NODES.
     DB_AWS_HOST: pg-aws
