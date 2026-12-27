@@ -12,8 +12,8 @@ environment and local testing, see the [README](../README.md).
 | 1 | Build the infrastructure at build stage 1 (`npm run build-stage` shows it) | Infrastructure repository: `cdktn diff`, `cdktn deploy` | Infrastructure getting-started and operations ("Deploy", "Deploy again after a destroy") |
 | 2 | Set the passwords on every cloud (the same values): `scripts/secrets-set.sh <cloud>` | Each cloud's Cloud Shell or VM; Azure only from its VM (the Key Vault is in the VNet) | Section 2 below |
 | 3 | `npm run build-stage -- 2`, `cdktn deploy` (the Azure Container App then references the Key Vault secret) | Infrastructure repository | Infrastructure operations, "Build an environment" |
-| 4 | Set up the databases | Clouds alone: each cloud's VM. A cluster: one VM of any cloud (the databases are private) | Sections 2–3 below |
-| 5 | Deploy the API: merge into the environment's branch; right after the infrastructure is built (nothing new to merge), run each cloud's pipeline once | GitHub (pull request) or each cloud's console / CLI; each cloud's CI/CD builds and deploys | Section 5, [operations.md](operations.md#releases) |
+| 4 | Set up the databases and create the first user | Clouds alone: each cloud's VM. A cluster: one VM of any cloud (the databases are private) | Sections 2–3 below |
+| 5 | Deploy the API: merge into the environment's branch; right after the infrastructure is built (nothing new to merge), run each cloud's pipelines once: `scripts/run-pipelines.sh` starts all six and shows the results | GitHub (pull request) or `scripts/run-pipelines.sh` (signed in to the CLIs); each cloud's CI/CD builds and deploys | Section 5, [operations.md](operations.md#releases) |
 | 6 | Verify | Your machine | Section 6 |
 | 7 | `npm run build-stage -- 3`, `cdktn deploy` (readiness checks on `/readyz`, journal pruning jobs) | Infrastructure repository | Infrastructure operations, "Build an environment" (step 8) |
 
@@ -256,6 +256,22 @@ the environment when they differ: `AWS_REGION`, `AWS_DB_CLUSTER`,
 `AZURE_RESOURCE_GROUP`, `AZURE_DB_SERVER`, `AZURE_KEY_VAULT`,
 `AZURE_API_SECRET` (e.g. `AZURE_KEY_VAULT=multicloud-kv-001-stg
 scripts/node-setup.sh azure`).
+
+### First user
+
+When the database has no user yet, the setup asks for the first user of the
+API (`scripts/first-user.sh`, run at the end of `cluster-setup.sh` and
+`node-setup.sh`). Nothing is asked when a user already exists.
+
+| Question | Answer |
+| --- | --- |
+| `Email of the first user (Enter: skip):` | The login email (stored in lower case). Enter skips the step: run the setup again later to create the user |
+| `Display name:` | The name shown in the app |
+| `Password:` and `Repeat password:` | 12 to 128 characters, not shown. A mismatch or a short password asks again |
+
+It needs Node.js 24 on the VM. When Node.js is missing or older, the
+database setup is still complete: the output shows the command to run after
+installing it.
 
 ### Status
 
