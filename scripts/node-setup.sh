@@ -155,5 +155,9 @@ for step in database-create.sh migrate.sh api-role-setup.sh "switchover.sh $clou
 done
 
 echo
+echo "== scripts/first-user.sh"
+"$SCRIPT_DIR/first-user.sh" "scripts/node-setup.sh $cloud"
+
+echo
 echo "Done: $cloud runs alone on its database (primary = $cloud). Next: deploy the API"
 echo "(merge to the environment's branch) and check /readyz (docs/getting-started.md)."

@@ -674,7 +674,7 @@ subscriptions. Reset it, then add it as a new node.
 ## Users and login
 
 Users log in to the API with an email and a password
-([books-app.md](books-app.md#6-users-and-login)). Users are managed from the
+([books-app.md](books-app.md#6-users-and-login)). The setup creates the first user when none exists ([getting-started.md](getting-started.md#first-user)). Other users are managed from the
 scripts host, on the primary, with `scripts/user-set.sh`. Create the hash on
 the same machine; the password is asked for without echo and is never on the
 command line:

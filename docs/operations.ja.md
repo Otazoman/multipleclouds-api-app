@@ -571,7 +571,7 @@ SELECT committed_at, operation, actor, args FROM app.write_journal ORDER BY comm
 
 ## 利用者とログイン
 
-利用者は、メールアドレスとパスワードで API にログインします（[books-app.ja.md](books-app.ja.md#6-利用者とログイン)）。
+利用者は、メールアドレスとパスワードで API にログインします（[books-app.ja.md](books-app.ja.md#6-利用者とログイン)）。利用者が 1 人もいないときは、セットアップが最初の利用者を作ります（[はじめに](getting-started.ja.md#最初の利用者)）。
 利用者の管理は、スクリプト用ホストから、primary に対して `scripts/user-set.sh` で行います。ハッシュは同じマシンで作ります。
 パスワードは表示せずに尋ねられ、コマンドラインには載りません：
 

@@ -11,8 +11,8 @@
 | 1 | 構築の段階 1 でインフラを構築（`npm run build-stage` で確認） | インフラのリポジトリ：`cdktn diff`、`cdktn deploy` | インフラの getting-started と operations（「deploy」「destroy の後にもう一度 deploy する」） |
 | 2 | すべてのクラウドにパスワードを入れる（同じ値）：`scripts/secrets-set.sh <cloud>` | 各クラウドの Cloud Shell か VM。Azure は VM から（Key Vault は VNet の中） | 下の 2 章 |
 | 3 | `npm run build-stage -- 2` の後、`cdktn deploy`（Azure の Container App が Key Vault のシークレットを参照する） | インフラのリポジトリ | インフラの operations の「環境を構築する」 |
-| 4 | データベースのセットアップ | クラウド単体：各クラウドの VM。クラスタ：どれか1台の VM（データベースはプライベート） | 下の 2〜3 章 |
-| 5 | API のデプロイ：環境のブランチにマージ。インフラを構築した直後（マージするものがない）は、各クラウドのパイプラインを 1 回実行 | GitHub（プルリクエスト）、または各クラウドのコンソール / CLI。各クラウドの CI/CD がビルドしてデプロイ | 5 章、[operations.ja.md](operations.ja.md#リリース) |
+| 4 | データベースのセットアップと最初の利用者の作成 | クラウド単体：各クラウドの VM。クラスタ：どれか1台の VM（データベースはプライベート） | 下の 2〜3 章 |
+| 5 | API のデプロイ：環境のブランチにマージ。インフラを構築した直後（マージするものがない）は、各クラウドのパイプラインを 1 回実行します。`scripts/run-pipelines.sh` で 6 本すべてを開始し、結果を表示できます | GitHub（プルリクエスト）、または `scripts/run-pipelines.sh`（各クラウドの CLI にサインイン済み）。各クラウドの CI/CD がビルドしてデプロイ | 5 章、[operations.ja.md](operations.ja.md#リリース) |
 | 6 | 確認 | 自分の端末 | 6 章 |
 | 7 | `npm run build-stage -- 3` の後、`cdktn deploy`（`/readyz` のヘルスチェック、変更履歴の削除ジョブ） | インフラのリポジトリ | インフラの operations の「環境を構築する」（手順 8） |
 
@@ -222,6 +222,18 @@ scripts/node-setup.sh aws               # Google・Azure の VM では google / 
 名前の既定値はインフラの dev 環境のものです。異なる場合は環境変数で指定します：`AWS_REGION`、`AWS_DB_CLUSTER`、
 `AWS_API_SECRET`、`GOOGLE_SQL_INSTANCE`、`GOOGLE_API_SECRET`、`AZURE_RESOURCE_GROUP`、`AZURE_DB_SERVER`、
 `AZURE_KEY_VAULT`、`AZURE_API_SECRET`（例：`AZURE_KEY_VAULT=multicloud-kv-001-stg scripts/node-setup.sh azure`）。
+
+### 最初の利用者
+
+データベースに利用者がまだいなければ、セットアップが API の最初の利用者を尋ねます（`scripts/first-user.sh`。`cluster-setup.sh` と `node-setup.sh` の最後に実行されます）。利用者がすでにいれば、何も尋ねません。
+
+| 質問 | 答え |
+| --- | --- |
+| `Email of the first user (Enter: skip):` | ログインに使うメールアドレス（小文字で保存されます）。Enter で省略できます。省略した場合は、後でセットアップを実行し直してください |
+| `Display name:` | アプリに表示される名前 |
+| `Password:` と `Repeat password:` | 12〜128 文字。表示されません。一致しない、または短すぎる場合は聞き直します |
+
+VM に Node.js 24 が必要です。Node.js がないか古い場合も、データベースのセットアップは完了しています。出力に、インストール後に実行するコマンドが表示されます。
 
 ### 状態の確認
 

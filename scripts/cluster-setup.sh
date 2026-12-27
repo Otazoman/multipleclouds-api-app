@@ -325,6 +325,11 @@ fi
 run replication-status.sh
 
 echo
+echo "== scripts/first-user.sh"
+"$SCRIPT_DIR/first-user.sh" "scripts/cluster-setup.sh $cloud"
+
+echo
 echo "Done: the cluster ($NODES) runs with primary = ${primary:-${current:-$cloud}}."
 echo "Check every node above: the same primary and epoch, subscriptions enabled, slots active, no errors."
-echo "Sign out of the CLI on a shared VM."
+echo "Next, in a new environment: deploy the API and the frontend (scripts/run-pipelines.sh)."
+echo "Sign out of the CLIs on a shared VM when you have finished."

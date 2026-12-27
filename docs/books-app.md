@@ -386,6 +386,10 @@ There are no roles. Every enabled user can create, change and delete every book.
 
 ### 6.3 Managing users
 
+The setup (`scripts/cluster-setup.sh`, `scripts/node-setup.sh`) asks for the
+first user when the database has none; see [getting-started.md](getting-started.md#first-user).
+The table below is for the other users.
+
 | Operation | How |
 | --- | --- |
 | Create a password hash | `npm run -s hash-password` asks for the password without showing it, and prints the hash |

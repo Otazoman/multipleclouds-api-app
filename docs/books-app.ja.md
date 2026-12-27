@@ -369,6 +369,8 @@ CREATE TABLE IF NOT EXISTS app.users (
 
 ### 6.3 利用者の管理
 
+データベースに利用者がいないときは、セットアップ（`scripts/cluster-setup.sh`、`scripts/node-setup.sh`）が最初の利用者を尋ねます（[はじめに](getting-started.ja.md#最初の利用者)）。以下の表は、それ以外の利用者のための手順です。
+
 | 操作 | 方法 |
 | --- | --- |
 | パスワードのハッシュを作る | `npm run -s hash-password` がパスワードを表示せずに尋ね、ハッシュを表示します |
