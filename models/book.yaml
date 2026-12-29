@@ -1,0 +1,36 @@
+# Book management sample (docs/models.md). Table app.books, GraphQL Book.
+name: Book
+description: A book in the library. Lending is an update of borrowerName and dueOn.
+fields:
+  title:
+    type: string
+    required: true
+    maxLength: 200
+  author:
+    type: string
+    maxLength: 200
+  isbn:
+    type: string
+    maxLength: 20
+  note:
+    type: string
+    maxLength: 1000
+  borrowerName:
+    type: string
+    maxLength: 100
+    description: Name of the person who has the book. Null when it is in stock.
+  dueOn:
+    type: date
+    description: Return date while the book is lent out. Null when it is in stock.
+list:
+  defaultLimit: 20
+  maxLimit: 100
+  filterable:
+    title: [ilike]
+    author: [ilike]
+    borrowerName: [isNull]
+    dueOn: [lt, lte]
+  sortable: [title, author, dueOn, createdAt, updatedAt]
+  defaultOrder:
+    - field: title
+      direction: asc
