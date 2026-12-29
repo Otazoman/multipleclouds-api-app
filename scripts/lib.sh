@@ -18,6 +18,9 @@ fi
 # shellcheck disable=SC1090
 source "$NODES_FILE"
 
+# Fail fast when a database is unreachable (psql waits indefinitely otherwise)
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
+
 : "${NODES:?NODES must list the participating nodes, e.g. \"aws google azure\"}"
 : "${DB_NAME:?DB_NAME is required}"
 
@@ -41,13 +44,15 @@ require_node_var() {
 # Runs psql on a node as its admin user. Extra arguments go to psql.
 # The password is passed through PGPASSWORD, never on the command line.
 psql_admin() {
-  local node="$1"
+  local node="$1" sslmode port
   shift
+  sslmode="$(node_var "$node" SSLMODE)"
+  port="$(node_var "$node" PORT)"
   PGPASSWORD="$(require_node_var "$node" ADMIN_PASSWORD)" \
-  PGSSLMODE="$(node_var "$node" SSLMODE | sed 's/^$/require/')" \
+  PGSSLMODE="${sslmode:-require}" \
     psql --no-psqlrc -v ON_ERROR_STOP=1 -X -q \
       -h "$(require_node_var "$node" HOST)" \
-      -p "$(node_var "$node" PORT | sed 's/^$/5432/')" \
+      -p "${port:-5432}" \
       -U "$(require_node_var "$node" ADMIN_USER)" \
       -d "$DB_NAME" "$@"
 }
