@@ -174,7 +174,8 @@ silently diverge the databases.
   (`src/cluster.ts`).
 - Configuration comes only from environment variables read in
   `src/config.ts`; invalid configuration fails at startup. Document new
-  variables in `.env.sample`, `README.md` and `README.ja.md`.
+  variables in `.env.sample` and in the Reference of `docs/architecture.md`
+  and `docs/architecture.ja.md`.
 - Follow the existing style: arrow functions for module-level helpers,
   short English comments that explain why, not what.
 
@@ -190,8 +191,7 @@ changes together with `package.json`.
 - Add or update unit tests for changed business rules. Do not weaken or
   delete tests to make them pass.
 - For changes that touch SQL, migrations, scripts, replication or write
-  routing, also verify in the local compose environment (README: "Local
-  testing"), including a switchover when write routing is involved. Use
+  routing, also verify in the local compose environment (`docs/local-development.md`), including a switchover when write routing is involved. Use
   `docker compose run --no-deps` while a database is stopped on purpose, and
   `-e` to pass variables to the tools container.
 - If validation cannot be performed, say why.

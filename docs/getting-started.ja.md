@@ -2,323 +2,433 @@
 
 [English](getting-started.md)
 
-クラウドへの初回デプロイの手順です。開発環境とローカルテストは [README](../README.ja.md) を参照してください。
+このガイドでは、AWS、Google Cloud、Azure にデータベースと API をセットアップします。
+ローカル環境は [ローカル開発](local-development.ja.md) を、セットアップのあとの日々の作業は
+[運用](operations.ja.md) を見てください。
 
 ## 全体の流れ
 
-| # | 作業 | 場所 | 詳細 |
+| 手順 | 内容 | 場所 | 章 |
 | --- | --- | --- | --- |
-| 1 | 構築の段階 1 でインフラを構築（`npm run build-stage` で確認） | インフラのリポジトリ：`cdktn diff`、`cdktn deploy` | インフラの getting-started と operations（「deploy」「destroy の後にもう一度 deploy する」） |
-| 2 | すべてのクラウドにパスワードを入れる（同じ値）：`scripts/secrets-set.sh <cloud>` | 各クラウドの Cloud Shell か VM。Azure は VM から（Key Vault は VNet の中） | 下の 2 章 |
-| 3 | `npm run build-stage -- 2` の後、`cdktn deploy`（Azure の Container App が Key Vault のシークレットを参照する） | インフラのリポジトリ | インフラの operations の「環境を構築する」 |
-| 4 | データベースのセットアップと最初の利用者の作成 | クラウド単体：各クラウドの VM。クラスタ：どれか1台の VM（データベースはプライベート） | 下の 2〜3 章 |
-| 5 | API のデプロイ：環境のブランチにマージ。インフラを構築した直後（マージするものがない）は、各クラウドのパイプラインを 1 回実行します。`scripts/run-pipelines.sh` で 6 本すべてを開始し、結果を表示できます | GitHub（プルリクエスト）、または `scripts/run-pipelines.sh`（各クラウドの CLI にサインイン済み）。各クラウドの CI/CD がビルドしてデプロイ | 5 章、[operations.ja.md](operations.ja.md#リリース) |
-| 6 | 確認 | 自分の端末 | 6 章 |
-| 7 | `npm run build-stage -- 3` の後、`cdktn deploy`（`/readyz` のヘルスチェック、変更履歴の削除ジョブ） | インフラのリポジトリ | インフラの operations の「環境を構築する」（手順 8） |
+| 0 | インフラを構築段階 1 で構築する | インフラのリポジトリ（[運用](https://github.com/Otazoman/cdktn_multicloud_webinfra/blob/main/app/docs/operations.md)） | このガイドの前 |
+| 1 | 3 つのクラウドに、同じ 2 つのデータベースのパスワードを入れる | Azure の VM（3 つのクラウドすべてを 1 台で行う） | [パスワードを入れる](#パスワードを入れる) |
+| 2 | インフラを構築段階 2 でデプロイする（`npm run build-stage -- 2`、`cdktn deploy`） | インフラのリポジトリ（[運用](https://github.com/Otazoman/cdktn_multicloud_webinfra/blob/main/app/docs/operations.md)） | 手順 1 で入れた Key Vault のシークレットを、Azure の Container App が読む |
+| 3 | データベースをセットアップする：クラスタ、または 1 つのクラウドだけ | Azure の VM（クラスタ）、または各クラウドの VM | [クラスタをセットアップする](#クラスタをセットアップする)、[1つのクラウドだけで使う](#1つのクラウドだけで使う) |
+| 4 | 最初の利用者を作成する | 手順 3 のスクリプトが尋ねる | [最初の利用者](#最初の利用者) |
+| 5 | API をデプロイする | Azure の VM | [APIをデプロイする](#apiをデプロイする) |
+| 6 | インフラを構築段階 3 でデプロイする（`npm run build-stage -- 3`、`cdktn deploy`） | インフラのリポジトリ（[運用](https://github.com/Otazoman/cdktn_multicloud_webinfra/blob/main/app/docs/operations.md)） | API のデプロイのあと（準備完了の確認、変更履歴の削除ジョブ） |
+| 7 | エンドポイントを確認し、サインアウトする | Azure の VM と、ブラウザ | [動作を確認する](#動作を確認する) |
 
-1〜3 がインフラの構築で、4 からがこのリポジトリの作業です。
-`cdktn deploy` は 1・3・7 の 3 回実行します（理由はインフラの operations の「環境を構築する」）。その後のリリースはマージだけです。
+### 補足
 
-## 1. 前提条件
+- クラウドは、インフラのリポジトリで構築段階 1 まで構築済みである必要があります。
+  ネットワーク、論理レプリケーションを有効にした PostgreSQL 18、コンテナのサービスとロードバランサー、
+  CI/CD のパイプライン、シークレットストアです。
+- 手順 2 は手順 1 のあとに行います。Azure の Container App は、Key Vault のシークレットがないと起動できません。
+- 構成は 2 通りで、インフラ側で設定します（`apiContainerConfig.topology`）：
+  - **クラスタ**（2 または 3 つのクラウド）：クラウドどうしでデータを共有します。クラウド間の
+    サイト間 VPN とプライベート DNS が必要です。
+  - **クラウド単体**（`independent`）：各クラウドが自分のデータを持ちます。VPN もプライベート DNS も不要です。
 
-API の動かし方は2通りです（インフラのリポジトリの `apiContainerConfig.topology` で設定します）：
+## VMを準備してサインインする
 
-- **クラスタ**（2〜3 クラウド）：クラウドで1つのデータを共有します。各 API は自クラウドのデータベースから
-  読み、プライマリに書き込み、データベース同士がレプリケーションします。クラウド間の VPN とプライベート DNS が
-  必要です。
-- **クラウド単体**（`independent`、またはデータベースが1クラウドだけ）：各クラウドの API は自クラウドの
-  データベースだけを使い、データもクラウドごとに別々です。VPN とプライベート DNS は不要です。1クラウドだけで
-  試すときに使います。後からクラスタにすると、データが残るのは1つのクラウドだけです（他はリセットして
-  そこからコピーします：[operations.ja.md](operations.ja.md#外したノードを戻す)）。
+**使うとき**：1 回だけ、Azure の VM で行います。Key Vault は Azure の VNet からしか届かないため、
+3 つのクラウドすべてが必要な手順は、この VM で行います。
 
-インフラのリポジトリ（`cdktn_multicloud_webinfra`）で、参加するすべてのクラウドに次のものが
-作成されている必要があります：
+### 基本のコマンド
 
-- ネットワーク。クラスタの場合は、クラウド間のサイト間 VPN とプライベート DNS
-- 論理レプリケーションを有効にした PostgreSQL 18
-  （`rds.logical_replication`、`cloudsql.logical_decoding`、Azure は `wal_level = logical`）
-- コンテナサービス（ECS / Cloud Run / Container Apps）とロードバランサー
-- このリポジトリをビルドする CI/CD パイプライン（`buildspec.yml`、`cloudbuild.yaml`、`azure-pipelines.yml`）
-- データベースのパスワードを入れたシークレット（各クラウドのシークレットストア）
-- クラスタの場合は、**各クラウドのコンテナから、すべてのクラウドのデータベース**へのポート 5432 の通信
-  （書き込みはどのクラウドにあってもプライマリへ送るため）。レプリケーション用の
-  データベース同士の通信に加えて必要です
+1. Azure の VM に、bash、`psql` 15 以上、Node.js 24 を入れます。Node.js が必要なのは最初の利用者の手順だけです（[最初の利用者](#最初の利用者)）。
+2. Azure の VM で、リポジトリを取得し、セットアップする環境のブランチに切り替えます（例：`dev`）。取得済みなら `git pull` を実行します：
 
-DB スクリプトを実行するホストも必要です：
+   ```bash
+   git clone https://github.com/Otazoman/multipleclouds-api-app.git
+   cd multipleclouds-api-app
+   git switch dev
+   ```
 
-- プライベートネットワーク経由ですべてのデータベースに接続できること（例：いずれかのクラウドの VM）
-- bash と `psql` 15 以上
-- このリポジトリの clone
+3. 3 つの CLI に順にサインインします：
 
-## 2. パスワードとノード設定
+   ```bash
+   aws login --remote --region ap-northeast-1
+   gcloud auth login --no-launch-browser
+   gcloud config set project <プロジェクト ID>
+   az login --use-device-code
+   ```
 
-### パスワード
+   成功：`aws sts get-caller-identity` でアカウントが表示され、`az account show` でサブスクリプションが表示されます。
 
-パスワードを 2 つ決めて控えます（パスワードマネージャーなど）：
+### エラーが出た場合
 
-- **API（`app_api`）：全ノードで1つのパスワード。** すべての API がすべてのノードに接続する（書き込みは
-  どのノードにもなり得るプライマリへ送る）ため、各クラウドのコンテナはいずれにしても全ノードのパスワードを
-  持ちます。1つの値にするとシークレットストアの管理が簡単になります。コンテナは、自クラウドのシークレット
-  `db-api-password` から `DB_PASSWORD` とすべての `DB_<NODE>_PASSWORD` を読みます。
-- **レプリケーション（`app_repl`）：これも全ノードで1つのパスワード**（クラスタのときだけ）。使うのは
-  スクリプトだけです。1つの値にすると、どれか1台の VM で、そのクラウドのシークレットストアだけから
-  すべてのパスワードを読んでスクリプトを実行できます。
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| CLI がサインインしていないと表示する | この VM で CLI にサインインしていない | もう一度サインインする（手順 3） |
+| Key Vault に接続できない | Azure の VNet の外でコマンドを実行した | Azure の VM で実行する |
 
-```bash
-openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32; echo   # 2 回実行：API 用、レプリケーション用
-```
+### 補足
 
-**すべての**クラウドのシークレットストアに、クラウドごとに1つのコマンドで入れます。そのクラウドの CLI に
-サインインしておきます（インフラの operations の「シークレット」）。AWS と Google Cloud は Cloud Shell か VM、
-Azure は VM から（Key Vault には Azure の VNet からしか接続できません）：
+- セットアップが終わったら、3 つの CLI からサインアウトします：[動作を確認する](#動作を確認する)。
+- AWS と Google Cloud の手順は、それぞれの CloudShell や Cloud Shell から、同じ値で実行することもできます。Azure の手順は Azure の VM で行います。
 
-```bash
-git clone https://github.com/Otazoman/multipleclouds-api-app.git   # clone 済みなら git pull
-cd multipleclouds-api-app
-scripts/secrets-set.sh aws        # 他のクラウドでは google / azure
-```
+## パスワードを入れる
 
-| 質問 | 答え方 |
-| --- | --- |
-| `API password` | API のパスワード（貼り付け。表示されない） |
-| `Replication password` | レプリケーションのパスワード。Enter で変更しない（クラウド単体では使わない） |
+**使うとき**：データベースのセットアップの前に一度行います。パスワードを変えるときも同じ手順です。
+その場合は [運用](operations.ja.md#db-のパスワードを変える) を見てください。
 
-サインインを確認し、そのクラウドの `db-api-password` と `db-repl-password` を設定し、読み戻して確認して、
-最後に `Done` と表示します。値は画面にも、シェルの履歴にも、プロセスの一覧にも出ません。再実行して問題ありません
-（パスワードを変えるときなど。そのときはロールの設定も再実行します：[operations.ja.md](operations.ja.md#パスワード)）。
-シークレットの名前の既定値はインフラの dev 環境のものです。異なる場合は環境変数で指定します（`AWS_API_SECRET`、
-`AWS_REPL_SECRET`、`GOOGLE_API_SECRET`、`GOOGLE_REPL_SECRET`、`AZURE_KEY_VAULT`、`AZURE_API_SECRET`、
-`AZURE_REPL_SECRET`、`AWS_REGION`）。
+### 基本のコマンド
 
-### ノード設定（手作業のとき）
+1. Azure の VM で、パスワードを 2 つ作り、パスワードマネージャーに保存します。API 用と、レプリケーション用に、コマンドを 2 回実行します：
 
-**クラウド単体**は各クラウドの VM で `scripts/node-setup.sh <cloud>`、**クラスタ**はどれか1台の VM で
-`scripts/cluster-setup.sh` を実行します（3 章）。どちらもノード設定のファイルは不要です。
+   ```bash
+   openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32; echo
+   ```
 
-3 章のスクリプトを手作業で実行する場合（名前が異なる、別のインフラなど）は、ノード設定を作り、パスワードは
-シェルで export します（ファイルには書きません。ファイルは git の管理対象外です）：
+2. Azure の VM で、リポジトリのディレクトリにいて、クラウドごとにスクリプトを実行します。毎回同じ 2 つの値を入力します：
 
-```bash
-cp replication/nodes.env.sample replication/nodes.env
-export NODE_<N>_ADMIN_PASSWORD=... NODE_<N>_API_PASSWORD=... NODE_<N>_REPL_PASSWORD=...   # ノードごと
-```
+   ```bash
+   scripts/secrets-set.sh aws
+   scripts/secrets-set.sh google
+   scripts/secrets-set.sh azure
+   ```
+
+   | 尋ねられる項目 | 答え |
+   | --- | --- |
+   | `API password` | API のパスワード（貼り付け。表示されない） |
+   | `Replication password` | レプリケーションのパスワード。Enter で現在の値を保つ（クラウド単体では使わない） |
+
+   成功：スクリプトごとに値を読み直して確認し、`Done` で終わります。
+
+### エラーが出た場合
+
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| CLI がサインインしていないと表示する | この VM で CLI にサインインしていない | [VMを準備してサインインする](#vmを準備してサインインする) を行い、もう一度実行する |
+| Key Vault を読み書きできない | Azure の VNet の外でコマンドを実行した | Azure の VM で `scripts/secrets-set.sh azure` を実行する |
+
+### 補足
+
+- API のパスワードは、すべてのデータベースのノードで 1 つの値です。レプリケーションのパスワードも
+  1 つの値で、使うのはクラスタだけです。
+- AWS と Google Cloud は、それぞれの CloudShell や Cloud Shell から `scripts/secrets-set.sh aws` / `google` を、同じ値で実行することもできます。Azure は Azure の VM から行います。
+- 値は、画面にもシェルの履歴にもプロセス一覧にも出ません。スクリプトは何度実行しても安全です。
+- シークレット名は、インフラの開発環境の既定値です。違うときは環境変数で上書きします：
+  `AWS_API_SECRET`、`AWS_REPL_SECRET`、`GOOGLE_API_SECRET`、`GOOGLE_REPL_SECRET`、`AZURE_KEY_VAULT`、
+  `AZURE_API_SECRET`、`AZURE_REPL_SECRET`、`AWS_REGION`。
+
+## クラスタをセットアップする
+
+**使うとき**：クラウドどうしでデータを共有するとき（2 または 3 つのクラウド）。すべてのクラウドでパスワードを入れ、構築段階 2 のデプロイが終わったあとに、1 回実行します。
+
+### 基本のコマンド
+
+1. Azure の VM で、3 つの CLI にサインインした状態で（[VMを準備してサインインする](#vmを準備してサインインする)）、リポジトリのディレクトリにいて実行します：
+
+   ```bash
+   scripts/cluster-setup.sh azure --primary aws
+   ```
+
+   `azure` は、この VM のクラウドです。`--primary aws` で、最初のプライマリを AWS にします。
+2. 尋ねられる項目に答えます：
+
+   | 尋ねられる項目 | 答え |
+   | --- | --- |
+   | `Database admin password of <node> (<user>)` | そのノードの管理者パスワード。インフラの `.env.<env>` にあります。表示されません。Enter で前のノードの値を繰り返します |
+   | `Set up the cluster ... ? [y/N]` | 表示された設定を確認し、`y` を入力する |
+
+3. 成功：最後に表示される状態で、すべてのノードのプライマリと epoch が同じ、すべてのサブスクリプションが有効、すべてのスロットが有効、エラーがない、と表示されます。
+
+### エラーが出た場合
+
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| スクリプトが止まり、接続できないデータベース名を表示する | VPN、プライベート DNS、または ファイアウォール・セキュリティグループ・NSG のポート 5432 | ネットワークを確認し、スクリプトをもう一度実行する |
+| `password authentication failed for user "..."` | データベースを作成したときの管理者ユーザー名と違う | 正しい名前を指定してもう一度実行する。例：`NODE_AZURE_ADMIN_USER=<管理者ユーザー> scripts/cluster-setup.sh azure --primary aws`。何も変わっていない |
+| プライベート DNS の名前が引けない | インフラがプライベート DNS なしでクラスタを動かしている | インフラの deploy が表示した 1 行（出力 `cluster-setup-hosts`）をコマンドの前に付ける（補足を見る） |
+| 状態の表示で、サブスクリプションが接続できない | VPN、ポート 5432 のファイアウォールやセキュリティグループ、または `REPL_HOST` | 確認したあと、`scripts/replication-status.sh` を実行する |
+
+### 補足
+
+- スクリプトは次を順に行います：`database-create.sh`、`migrate.sh`、`api-role-setup.sh`、
+  `replication-setup.sh`、`switchover.sh <最初のプライマリ>`、`replication-status.sh`。
+  各データベースにはプライベート DNS の名前で接続し、API とレプリケーションのパスワードは
+  この VM のクラウドのシークレットストアから読みます。ファイルには何も書きません。
+- 既定の名前は開発環境のものです：`aurora-postgres.aws.inner`、`cloudsql-postgres.google.inner`、
+  `postgres-prod.azure.inner`。管理者ユーザーは `root`、`root`、`azuredbadmin` です。違うときは
+  環境変数で上書きします：`NODES`、`NODE_<NODE>_HOST`、`NODE_<NODE>_ADMIN_USER`、`NODE_<NODE>_REPL_HOST`。
+- `--primary` を付けないと、最初のプライマリは、この VM のクラウドです。2 回目以降の実行では、`--primary` で別のノードを指定しない限り、現在のプライマリを保ちます
+  （計画的な切り替え：[運用](operations.ja.md#プライマリを切り替える計画的)）。
+- `scripts/cluster-setup.sh azure --status` は状態を表示するだけです。管理者パスワードを尋ね、何も変えません。
+  ノードが 1 つ止まっているときは、接続できるノードだけを指定します：
+  `NODES="aws azure" scripts/cluster-setup.sh azure --status`。
+- `--force <node>` は、プライマリが止まったときの強制切り替えです
+  （[運用](operations.ja.md#プライマリが止まったときに切り替える強制)）。
+- プライベート DNS がない場合は、インフラの deploy が表示した行をコマンドの前に付けます。
+  データベースどうしは、その住所で接続します：
+
+  ```bash
+  NODE_AWS_HOST=<Aurora のエンドポイント> NODE_GOOGLE_HOST=<Cloud SQL の IP> NODE_AZURE_HOST=<Azure の IP> scripts/cluster-setup.sh azure --primary aws
+  ```
+
+  Azure のデータベースの住所が変わったら、新しい行で実行し直します。
+- スクリプトは何度実行しても安全です。たとえば、リリースのマイグレーションのあとにもう一度実行できます。
+
+## 1つのクラウドだけで使う
+
+**使うとき**：あるクラウドが、自分の API と自分のデータベースを、自分のデータだけで動かすとき。
+VPN も、ほかのクラウドも必要ありません。
+
+### 基本のコマンド
+
+1. そのクラウドの VM（AWS は CloudShell か VM、Google Cloud は Cloud Shell か VM、Azure は Azure の VM）で、そのクラウドの CLI だけにサインインします：
+
+   ```bash
+   aws login --remote --region ap-northeast-1          # AWS
+   gcloud auth login --no-launch-browser               # Google Cloud
+   az login --use-device-code                          # Azure
+   ```
+
+2. リポジトリを取得し、ブランチを切り替えます（[VMを準備してサインインする](#vmを準備してサインインする) の手順 2）。
+3. この VM のクラウドを指定してスクリプトを実行します：
+
+   ```bash
+   scripts/node-setup.sh aws        # ほかのクラウドは、それぞれの VM で google / azure
+   ```
+
+4. 尋ねられる項目に答えます。スクリプトは、クラウドから読めなかったものだけを尋ねます：
+
+   | 尋ねられる項目 | 答え |
+   | --- | --- |
+   | `Database address [...]` | Enter で見つかった値を使う。または住所を入力する |
+   | `Database admin user [...]` | Enter で見つかった値を使う。または利用者名を入力する |
+   | `Database admin password` | 管理者のパスワード（表示されない） |
+   | `API password` | `db-api-password` のシークレットを読めなかったときだけ尋ねる（表示されない） |
+   | `Set up ... ? [y/N]` | 設定を確認して `y` |
+
+5. 成功：`Done: <クラウド> runs alone ...` と表示されて終わります。
+
+### エラーが出た場合
+
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| 住所や管理者ユーザーを尋ねられる | CLI がサインインしていないため、クラウドの値を読めない | 手順 1 でサインインする。または値を入力する |
+| シークレットが初期値のままで、スクリプトが止まる | `db-api-password` が設定されていない | `scripts/secrets-set.sh <クラウド>` を実行する（[パスワードを入れる](#パスワードを入れる)） |
+| 存在しない名前が原因で失敗する | インフラが別の名前を使っている | 環境変数で名前を設定してから実行する（補足を見る） |
+
+### 補足
+
+- スクリプトは、この 1 ノードについて次を順に行います：`database-create.sh`、`migrate.sh`、
+  `api-role-setup.sh`、`switchover.sh <クラウド>`、`replication-status.sh`。`replication/nodes.env` は
+  要りません。一時的な設定ファイルはパスワードを含まず、終わると削除されます。
+- 名前が違うときは環境変数で上書きします：`AWS_REGION`、`AWS_DB_CLUSTER`、`AWS_API_SECRET`、
+  `GOOGLE_SQL_INSTANCE`、`GOOGLE_API_SECRET`、`AZURE_RESOURCE_GROUP`、`AZURE_DB_SERVER`、
+  `AZURE_KEY_VAULT`、`AZURE_API_SECRET`。例：`AZURE_KEY_VAULT=multicloud-kv-001-stg scripts/node-setup.sh azure`。
+- スクリプトは何度実行しても安全です。たとえば、新しいリリースのマイグレーションのあとにもう一度実行できます。
+
+## 最初の利用者
+
+**使うとき**：データベースにまだ利用者がいないとき。`cluster-setup.sh` と `node-setup.sh` は、最後に最初の利用者を
+尋ねます。利用者がすでにいる場合は、何も尋ねられません。
+
+### 基本のコマンド
+
+1. 尋ねられたら、次の項目に答えます：
+
+   | 尋ねられる項目 | 答え |
+   | --- | --- |
+   | `Email of the first user (Enter: skip):` | ログイン用のメールアドレス（小文字で保存される）。Enter で飛ばす |
+   | `Display name:` | アプリに表示する名前 |
+   | `Password:` と `Repeat password:` | 12〜128 文字。表示されない |
+
+2. 成功：セットアップが最後まで進んで終わります。短すぎるパスワードや、2 回の入力が違う場合は、もう一度尋ねられます。
+
+### エラーが出た場合
+
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| 表示に、Node.js を入れたあとに実行するコマンドが出る | Node.js がないか、24 より古い | VM に Node.js 24 を入れ、`scripts/cluster-setup.sh <クラウド>` または `scripts/node-setup.sh <クラウド>` をもう一度実行する |
+
+### 補足
+
+- Node.js がなくても、データベースのセットアップは完了しています。作られていないのは利用者だけです。
+- 利用者を作らずに進むには、メールアドレスの入力で Enter を押します。あとでセットアップをもう一度実行すると作れます。
+- あとから利用者を追加・変更する方法：[運用](operations.ja.md#利用者を管理する)。
+
+## APIをデプロイする
+
+**使うとき**：データベースのセットアップのあと、また、リリースのたびに。インフラを構築した直後は、
+レジストリが空で、マージできる新しいコミットもないため、各クラウドのパイプラインを 1 回実行します。
+それ以降のリリースは、環境のブランチへのマージです：[運用](operations.ja.md#変更をリリースする)。
+
+### 基本のコマンド
+
+1. Azure の VM で、3 つの CLI にサインインした状態で、リポジトリのディレクトリにいて、3 つのクラウドすべてのスクリプトを実行します（一部だけなら `scripts/run-pipelines.sh aws google` のように指定します）：
+
+   ```bash
+   scripts/run-pipelines.sh
+   ```
+
+   成功：スクリプトが結果の表を 1 つ表示します。終了コードは、すべてのパイプラインが成功したときだけ `0` です。
+2. 任意のパイプラインを手作業で開始します。ブランチ `dev` で実行します：
+   - AWS（CloudShell）：`aws codebuild start-build --project-name api-service-cicd --source-version dev --region ap-northeast-1`
+   - Google Cloud（Cloud Shell）：`gcloud builds triggers run github-push-trigger --region=asia-northeast1 --branch=dev`
+   - Azure：Azure DevOps で、パイプライン `multicloud-api-deploy` を開き、**Run pipeline** を選んで、ブランチ `dev` を指定します。
+
+   成功：各ビルドが成功して終わります。結果はメールで届きます。Azure DevOps は実行した人に、AWS と Google Cloud は
+   インフラの通知先（`ALERT_EMAILS`）に届きます。
+
+### エラーが出た場合
+
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| `run-pipelines.sh` で Azure DevOps が `az login` を拒否する | スクリプトが Azure DevOps にサインインできない | Azure DevOps で Azure のパイプラインを手作業で開始する（手順 2） |
+| スクリプトがクラウドのサインインを確認できず、そのクラウドのパイプラインを開始しない | そのクラウドの CLI にサインインしていない | [VMを準備してサインインする](#vmを準備してサインインする) を行い、そのクラウド名を指定して実行する |
+| ビルドが失敗する | テストまたはビルドが失敗した | ビルドのログを開き（表のリンク）、原因を直して、そのクラウドのパイプラインをもう一度実行する |
+| スクリプトが `1` で終わる | パイプラインが失敗した、`WAIT_MINUTES` 内に終わらなかった、または開始を拒否された | 表を読む。ほかのクラウドは動き続ける。失敗したクラウドをもう一度実行する |
+
+### 補足
+
+- どのクラウドも同じイメージをビルドします。ビルドはテストと、本番の依存関係の検査を行います。
+  新しい版は、そのクラウドのデータベースにマイグレーションが適用されるまで、準備完了（`/readyz`）になりません。
+- パイプラインの名前は、インフラの開発環境の既定値です。
+- API のデプロイのあと、インフラの構築段階 3 で、準備完了の確認と変更履歴の削除ジョブが有効になります（全体の流れ、手順 6）。
+
+## 動作を確認する
+
+**使うとき**：すべてのクラウドで API をデプロイしたあと。
+
+### 基本のコマンド
+
+1. Azure の VM で、各クラウドのフロントエンドの入口を通して確認します。`<フロントエンドのホスト>` を、そのクラウドの公開されたフロントエンドのホストに置き換えます：
+
+   ```bash
+   curl https://<フロントエンドのホスト>/api/healthz   # {"status":"ok","cloud":"<クラウド>","version":"<コミット>"}
+   curl https://<フロントエンドのホスト>/api/readyz    # データベースが応答し、マイグレーション済みなら 200
+   ```
+
+   成功：`/api/healthz` の `version` がすべてのクラウドで同じになり、`/api/readyz` が `200` を返します。
+2. ブラウザで、あるクラウドの公開されたフロントエンドの名前を開き、最初の利用者でログインします。ログインできるのは公開された名前だけです。
+3. 本を 1 冊作成し、一覧から探して開きます。これを各クラウドで 1 回ずつ行います。
+4. Azure の VM で、CLI からサインアウトします：
+
+   ```bash
+   aws logout
+   gcloud auth revoke --all
+   az logout
+   ```
+
+### エラーが出た場合
+
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| `/api/readyz` が `503` を返す | API がデータベースに接続・ログインできない、またはそのノードにマイグレーションがない | `DB_*` の設定を確認する。そのノードで `scripts/migrate.sh` と `scripts/api-role-setup.sh` を実行する。API のログに不足しているマイグレーションが出る |
+| 公開された名前でもログインできない | ログインできるのは公開されたフロントエンドの名前だけ | ブラウザで、そのクラウドの公開された名前を開く |
+| 本の作成や一覧で `401` と `UNAUTHENTICATED` | セッションの期限が切れた、またはログインしていない | もう一度ログインする |
+| 書き込みが `PRIMARY_UNAVAILABLE` になる | そのコンテナがプライマリのデータベースに届かない | 経路、ファイアウォール、セキュリティグループや NSG、プライベート DNS を確認する |
+
+### 補足
+
+- `ORIGIN_VERIFY_TOKEN` が設定されているとき、各クラウドの直接のエンドポイントは、`X-Origin-Verify` ヘッダーのないリクエストを拒否します。AWS では、直接のエンドポイントの `/healthz` と `/readyz` も `403` を返します。確認には上のフロントエンドの入口を使ってください。直接のエンドポイントで `/graphql` を呼ぶときは、ヘッダーを付けます。値はシークレットストアから取得します：
+
+  ```bash
+  curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<エンドポイント>/graphql ...
+  ```
+
+  直接のエンドポイントへの `POST` には、設定されていればそのクラウドの `ALLOWED_ORIGIN` の値の `Origin` ヘッダーが必要です。クラウドに `SESSION_SECRET` があるときは、`/graphql` にセッションの Cookie も必要です：
+
+  ```bash
+  curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" -H "Origin: https://<フロントエンドのホスト>" -H "Cookie: __Host-session=<値>" -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<エンドポイント>/graphql
+  ```
+
+- API のログで `Primary: <ノード> (epoch N)` を見ると、どのノードがプライマリかわかります。
+- 書き込みの変更履歴の古い行は、インフラが作る削除ジョブが毎日削除します。スクリプトのホストで
+  `scripts/journal-prune.sh` を定期実行する必要はありません。実行結果の確認や手動での削除は、
+  [運用](operations.ja.md) を見てください。
+
+## 手作業でセットアップする
+
+**使うとき**：名前が違う、別のインフラを使うなど、特別な場合だけ。それ以外は、上の章のスクリプトを使ってください。
+
+### 基本のコマンド
+
+1. VM で、リポジトリのディレクトリにノードの設定ファイルを作ります：
+
+   ```bash
+   cp replication/nodes.env.sample replication/nodes.env
+   ```
+
+2. `replication/nodes.env` を編集し、各ノードの設定を書きます（下の表）。パスワードはファイルに書きません。
+   このファイルは git の対象外です。
+3. シェルで、各ノードのパスワードを表示せずに入力し、export します。値をコマンドラインに書かないでください：
+
+   ```bash
+   read -rsp "ノード <N> の管理者パスワード: " p; export NODE_<N>_ADMIN_PASSWORD="$p"; echo
+   read -rsp "ノード <N> の API のパスワード: " p; export NODE_<N>_API_PASSWORD="$p"; echo
+   read -rsp "ノード <N> のレプリケーションのパスワード: " p; export NODE_<N>_REPL_PASSWORD="$p"; echo
+   ```
+
+   ノードごとに繰り返します。
+4. 次の順にスクリプトを実行します：
+
+   ```bash
+   scripts/database-create.sh     # すべてのノードに、データベース（DB_NAME）を作成
+   scripts/migrate.sh             # すべてのノードにテーブルを作成
+   scripts/api-role-setup.sh      # app_api を作成し、スキーマ "app" への権限を与える
+   scripts/replication-setup.sh   # すべての組のノード間に、公開とサブスクリプションを作成
+   scripts/switchover.sh <ノード>  # 最初のプライマリ。例：ほとんどの利用者に近いクラウド
+   scripts/replication-status.sh  # 確認
+   ```
+
+   成功：状態の表示で、すべてのノードが同じプライマリ、すべてのサブスクリプションが有効、すべてのスロットが有効、
+   エラーなし、と表示されます。
+5. 終わったら、シェルからパスワードを消します：
+
+   ```bash
+   unset p NODE_<N>_ADMIN_PASSWORD NODE_<N>_API_PASSWORD NODE_<N>_REPL_PASSWORD
+   ```
 
 | 設定 | 値 |
 | --- | --- |
-| `NODE_<N>_HOST` | このホストから接続できるデータベースのアドレス |
-| `NODE_<N>_REPL_HOST` | 他のデータベースがこのデータベースに接続するときのアドレス（`HOST` と異なる場合のみ） |
-| `NODE_<N>_ADMIN_USER` | インフラで作成したデータベースの管理者ユーザー |
-| `NODE_<N>_REPL_USER`, `NODE_<N>_API_USER` | 特に理由がなければ `app_repl` / `app_api` のまま |
+| `NODE_<N>_HOST` | このホストから届くデータベースの住所 |
+| `NODE_<N>_REPL_HOST` | ほかのデータベースがこのノードに接続するときの住所（`HOST` と違う場合だけ） |
+| `NODE_<N>_ADMIN_USER` | インフラが作った、データベースの管理者ユーザー |
+| `NODE_<N>_REPL_USER`、`NODE_<N>_API_USER` | 理由がなければ `app_repl` と `app_api` のまま |
 
-## 3. データベースのセットアップ
+### エラーが出た場合
 
-### クラスタ：`scripts/cluster-setup.sh`
+| 表示 | 原因 | 対処 |
+| --- | --- | --- |
+| `password authentication failed for user "..."` | 管理者ユーザー名が違う | `NODE_<N>_ADMIN_USER` を、データベースを作成したときの名前にする。何も変わっていない |
+| `database-create.sh` が、照合順序の違いで失敗する | 同じ名前のデータベースが、別の照合順序で存在する | すべてのノードで同じ照合順序にする。既定は組み込みの `C.UTF-8`（補足を見る） |
+| サブスクリプションが接続できない | VPN、ポート 5432 のファイアウォールやセキュリティグループ、または `REPL_HOST` | 確認したあと、`scripts/replication-status.sh` を実行する |
 
-すべてのクラウドにパスワードを入れた後（2 章）、クラスタのどれか**1台**の VM で、そのクラウドの CLI だけに
-サインインして実行します：
+### 補足
 
-```bash
-git clone https://github.com/Otazoman/multipleclouds-api-app.git   # clone 済みなら git pull
-cd multipleclouds-api-app
-git switch <リリースするブランチ>        # 例：dev
-scripts/cluster-setup.sh aws            # この VM のクラウド：aws / google / azure
-```
+- `database-create.sh` は、各ノードのデータベースの照合順序を表示します。読み取りはそれぞれのクラウドの
+  データベースから行われるため、すべてのノードで照合順序が同じである必要があります。
+  データベースは PostgreSQL の組み込みロケール `C.UTF-8` で作られます。`replication/nodes.env` の
+  `DB_CREATE_OPTIONS` で変えられますが、作成するときだけ使われます。このデータベースはインフラが作りません。
+- どのスクリプトも、何度実行しても安全です。
 
-| 質問 | 答え方 |
-| --- | --- |
-| `Database admin password of <node> (<user>)` | そのノードの管理者パスワード（インフラの `.env.<環境名>`。表示されない）。Enter で前のノードと同じ値 |
-| `Set up the cluster ... ? [y/N]` | 設定を確認して `y` |
+## リファレンス
 
-処理の内容：
+### コンテナの設定
 
-| 段階 | 内容 |
-| --- | --- |
-| 接続 | すべてのデータベースにプライベート DNS の名前（`aurora-postgres.aws.inner`、`cloudsql-postgres.google.inner`、`postgres-prod.azure.inner`）で接続。管理者ユーザーは `root`、`root`、`azuredbadmin`。データベース同士も同じ名前で接続する（Cloud SQL はインフラのピアリングされた DNS ドメイン経由）。接続できないデータベースがあれば、その名前を表示してすぐ止まる |
-| パスワード | API とレプリケーションのパスワードはこのクラウドのシークレットストアから読む。管理者のパスワードは入力。ファイルには書かない |
-| スクリプト | `database-create.sh`、`migrate.sh`、`api-role-setup.sh`、`replication-setup.sh`、`switchover.sh <最初のプライマリ>`、`replication-status.sh` |
-| プライマリ | 初回はこの VM のクラウド（`--primary <node>` で変更可）。2 回目以降は現在のプライマリのまま。`--primary` で別のノードを指定すると計画的な切り替えになる |
-
-最後に表示される状態で、すべてのノードのプライマリと世代番号が同じ、すべてのサブスクリプションが有効、すべての
-スロットが active、エラー件数が `0` であることを確認します。再実行して問題ありません（リリースのマイグレーションなど）。
-`scripts/cluster-setup.sh aws --status` は、その状態だけを表示します（DB のフェイルオーバーの後など）。管理者のパスワードだけを聞き、何も変更しません。
-`--force <node>` は、プライマリが止まったときの強制切り替えです（[operations.ja.md](operations.ja.md#強制切り替え)）。
-名前の既定値はインフラの dev 環境のものです。異なる場合は環境変数で指定します（`NODES`、`NODE_<NODE>_HOST`、
-`NODE_<NODE>_ADMIN_USER`、`NODE_<NODE>_REPL_HOST`、シークレットの名前は `secrets-set.sh` と同じ）。
-
-**プライベート DNS が無いとき。** インフラがプライベート DNS 無しでクラスタを動かしている場合（費用を抑えるとき。インフラの
-operations の「プライベート DNS の無いクラスタ」）は、プライベート DNS の名前を引けません。インフラの deploy が表示した 1 行
-（出力 `cluster-setup-hosts`）をコマンドの前に付けると、データベース同士もその接続先で接続します：
-
-```bash
-NODE_AWS_HOST=<Aurora のエンドポイント> NODE_GOOGLE_HOST=<Cloud SQL の IP> NODE_AZURE_HOST=<Azure の IP> scripts/cluster-setup.sh aws
-```
-
-Azure のデータベースの IP が変わったときは、新しい 1 行を付けて再実行します。
-
-**管理者ユーザーについて。** 既定値はインフラの dev 環境の値です（インフラの `.env.<環境名>` の
-`AWSDB_ROOT_USER`、`GOOGLEDB_ROOT_USER`、`AZUREDB_ROOT_USER`：`root`、`root`、`azuredbadmin`。Azure では `root`
-を使えません）。別の名前でデータベースを作った場合は、実行するときに指定します（確認の前に表示される設定に含まれます）：
-
-```bash
-NODE_AZURE_ADMIN_USER=<管理者ユーザー> scripts/cluster-setup.sh aws
-```
-
-指定するのは、データベースを作ったときの名前です。後から `.env.<環境名>` だけを変えても、既存の管理者の名前は
-変わりません。名前が違うと `database-create.sh` が `password authentication failed for user "..."` で止まります。
-何も変更されないので、正しい名前で再実行してください。
-
-### 手作業
-
-`replication/nodes.env` とパスワードの export（2 章）の後、次の順に実行します。どのスクリプトも再実行して問題ありません。
-
-```bash
-scripts/database-create.sh     # 全ノードにデータベース（DB_NAME）を作成
-scripts/migrate.sh             # 全ノードにテーブルを作成
-scripts/api-role-setup.sh      # app_api を作成し、スキーマ "app" へのアクセスを付与
-scripts/replication-setup.sh   # 全ノードの組み合わせでパブリケーションとサブスクリプションを作成
-scripts/switchover.sh <node>   # 最初のプライマリ（例：利用者が最も多い地域に近いクラウド）
-scripts/replication-status.sh  # 確認
-```
-
-`database-create.sh` は各ノードのデータベースの照合順序を表示し、異なると失敗します。読み取りは各クラウドの
-データベースから行うため、同じ行がどこでも同じ順に並ぶ必要があるからです。データベースは PostgreSQL の
-組み込みロケール `C.UTF-8` で作ります（`replication/nodes.env` の `DB_CREATE_OPTIONS` で変更できます）。
-このデータベースはインフラでは作りません。
-
-### クラウド単体：`scripts/node-setup.sh`
-
-クラウド単体は1ノードのクラスタです。そのクラウドの VM で、1つのコマンドが上のスクリプトをそのノードについて
-実行します（`replication-setup.sh` は不要）。`replication/nodes.env` も不要です：
-
-```bash
-git clone https://github.com/Otazoman/multipleclouds-api-app.git   # clone 済みなら git pull
-cd multipleclouds-api-app
-git switch <リリースするブランチ>        # 例：dev
-scripts/node-setup.sh aws               # Google・Azure の VM では google / azure
-```
-
-見つからない値だけを聞きます：
-
-| 質問 | 答え方 |
-| --- | --- |
-| `Database address [...]` | 見つかった値のままなら Enter。なければデータベースの接続先 |
-| `Database admin user [...]` | 同上。なければインフラの管理者ユーザー（`.env.<環境名>`） |
-| `Database admin password` | 管理者のパスワード（表示されない） |
-| `API password` | 読み取れなかったときだけ聞かれる：シークレット `db-api-password` の値（表示されない） |
-| `Set up ... ? [y/N]` | 設定を確認して `y` |
-
-先に VM でそのクラウドの CLI にサインインしておくと（インフラの operations の「シークレット」）、接続先、管理者ユーザー
-（AWS、Azure）、API のパスワードをクラウドから読み取ります。最後に `Done: <cloud> runs alone ...` と表示されます。
-再実行して問題ありません（新しいリリースのマイグレーションの適用など）。
-
-処理の内容：
-
-| 段階 | 内容 |
-| --- | --- |
-| 読み取り | AWS：Aurora のクラスタのエンドポイントとマスターユーザー、シークレット `multicloud-aws-secret-db-api-password`。Google Cloud：唯一の PostgreSQL の Cloud SQL インスタンスのプライベート IP、シークレット `multicloud-google-secret-db-api-password`。Azure：`rg_multicloud` の唯一の PostgreSQL フレキシブル サーバーの FQDN と管理者ログイン、`multicloud-kv-001` のシークレット `db-api-password`。読み取れない値は入力を求める。シークレットがダミーの値のままなら止まる |
-| 設定 | パスワードを含まない一時的なノード設定（`NODES=<cloud>`、`appdb`、`app_api`、SSL は `require`）を作り、最後に削除する。パスワードはそのプロセスの環境変数にだけ置く |
-| スクリプト | そのノードについて `database-create.sh`、`migrate.sh`、`api-role-setup.sh`、`switchover.sh <cloud>`、`replication-status.sh` |
-
-名前の既定値はインフラの dev 環境のものです。異なる場合は環境変数で指定します：`AWS_REGION`、`AWS_DB_CLUSTER`、
-`AWS_API_SECRET`、`GOOGLE_SQL_INSTANCE`、`GOOGLE_API_SECRET`、`AZURE_RESOURCE_GROUP`、`AZURE_DB_SERVER`、
-`AZURE_KEY_VAULT`、`AZURE_API_SECRET`（例：`AZURE_KEY_VAULT=multicloud-kv-001-stg scripts/node-setup.sh azure`）。
-
-### 最初の利用者
-
-データベースに利用者がまだいなければ、セットアップが API の最初の利用者を尋ねます（`scripts/first-user.sh`。`cluster-setup.sh` と `node-setup.sh` の最後に実行されます）。利用者がすでにいれば、何も尋ねません。
-
-| 質問 | 答え |
-| --- | --- |
-| `Email of the first user (Enter: skip):` | ログインに使うメールアドレス（小文字で保存されます）。Enter で省略できます。省略した場合は、後でセットアップを実行し直してください |
-| `Display name:` | アプリに表示される名前 |
-| `Password:` と `Repeat password:` | 12〜128 文字。表示されません。一致しない、または短すぎる場合は聞き直します |
-
-VM に Node.js 24 が必要です。Node.js がないか古い場合も、データベースのセットアップは完了しています。出力に、インストール後に実行するコマンドが表示されます。
-
-### 状態の確認
-
-状態確認の出力で、すべてのノードのプライマリと世代番号が同じ、すべてのサブスクリプションが有効、
-すべてのスロットが active、エラー件数が `0` であることを確認します。サブスクリプションが接続できない場合は、VPN、ポート 5432 の
-ファイアウォール / セキュリティグループ / NSG のルール、`REPL_HOST` の設定を確認してください。
-
-## 4. API コンテナの設定
-
-各クラウドのコンテナには次の環境変数が必要です。インフラのリポジトリが、CI/CD のデプロイ先のサービスに、
-データベースが有効なクラウドの分を設定します（そのリポジトリの `app/src/config/shared/apicontainer.ts`。
-[.env.sample](../.env.sample) も参照）：
+各クラウドのコンテナには、次の環境変数が必要です。インフラのリポジトリが、データベースを使う各クラウドの、
+CI/CD がデプロイするサービスに設定します（そこの `app/src/config/shared/apicontainer.ts`）。
+すべての変数：[アーキテクチャ：リファレンス](architecture.ja.md#環境変数)、[.env.sample](../.env.sample)。
 
 | 変数 | 値 |
 | --- | --- |
 | `CLOUD_ID` | `aws`、`google`、`azure` のいずれか。`NODES` のノード名と一致させる |
-| `DB_HOST`, `DB_PORT`, `DB_NAME` | そのクラウドのデータベース |
-| `DB_USER`, `DB_PASSWORD` | `app_api` とそのパスワード（シークレットストアから） |
-| `DB_SSLMODE` | `require`。または `verify-full` と `DB_SSL_CA_FILE` |
+| `DB_HOST`、`DB_PORT`、`DB_NAME` | そのクラウドのデータベース |
+| `DB_USER`、`DB_PASSWORD` | `app_api` とそのパスワード（シークレットストアから） |
+| `DB_SSLMODE` | `require`、または `verify-full`（`DB_SSL_CA_FILE` と一緒に） |
 | `GRAPHIQL_ENABLED` | `false` |
-| `ORIGIN_VERIFY_TOKEN` | インフラの `ORIGIN_VERIFY_TOKEN`（`.env.<env>`。シークレットストアから渡す）。フロントエンドの入口が `X-Origin-Verify` ヘッダーで送る値。未設定なら確認しない |
-| `ALLOWED_ORIGIN` | フロントエンドのオリジン（例：`https://app.example.com`）。すべての `POST` が `Origin` ヘッダーで送る必要があります。未設定なら確認しない |
-| `PEER_NODES` | 他のノード。AWS なら `google,azure` |
-| `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | `PEER_NODES` の各ノードについて、このクラウドから接続できるデータベースのアドレス（プライベート DNS 名）と、`app_api` のパスワード（`DB_PASSWORD` と同じシークレット） |
+| `ORIGIN_VERIFY_TOKEN` | インフラの `ORIGIN_VERIFY_TOKEN`（`.env.<env>`、シークレットストアから）。フロントエンドの入口が `X-Origin-Verify` ヘッダーで送る。未設定ならチェックしない |
+| `ALLOWED_ORIGIN` | フロントエンドのオリジン（例：`https://app.example.com`）。すべての `POST` が `Origin` で送る必要がある。未設定ならチェックしない |
+| `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上で、すべてのクラウドで同じ値。なければ API は起動しない |
+| `PEER_NODES` | ほかのノード（例：AWS では `google,azure`） |
+| `DB_<NODE>_HOST`、`DB_<NODE>_PASSWORD` | `PEER_NODES` の各ノードについて、このクラウドから届くデータベースの住所（プライベート DNS 名）と、`app_api` のパスワード（`DB_PASSWORD` と同じ値） |
 | `WRITE_ACK_PEERS` | `1`（既定） |
 
-その他の `DB_<NODE>_*` は、省略するとこのクラウドの値と同じになります。異なるノードだけ
-設定してください（例：`DB_<NODE>_SSLMODE`）。
-
-インフラのリポジトリの次の2つの設定は、初回のデプロイの順番に関係します。インフラの構築の段階
-（`npm run build-stage -- <段階>`）で有効になります：
-
-- 段階 2、`azureSecretReady`：Azure の Container App は、参照する Key Vault のシークレットがないと起動できません。
-  段階 1 でインフラを deploy し、Azure の VM からシークレットを設定してから、段階 2 で deploy します。
-- 段階 3、`readinessProbe`（と変更履歴の削除ジョブ）：仮のイメージは `/` にしか応答しません。API をデプロイした後
-  （手順 5）に段階 3 でインフラを deploy すると、ロードバランサーとコンテナ基盤が `/readyz`（マイグレーションを含む
-  readiness）と `/healthz`（liveness）を使います。
-
-## 5. デプロイ
-
-環境ごとに、それぞれのブランチ（`dev`、`staging`、`prod`）からデプロイします（[operations.ja.md](operations.ja.md#リリース)）。環境のブランチにマージすると、各クラウドがイメージをビルドし（ビルドでテストを実行）、新しいリビジョンを展開します：
-
-- AWS：CodeBuild → ECR → ECS Blue/Green（サービスが安定しなければビルドが失敗する）
-- Google Cloud：Cloud Build → Artifact Registry → Cloud Run
-- Azure：Azure Pipelines → ACR → Container Apps
-
-インフラを構築した直後（destroy の後も）は、レジストリが空でコンテナは仮のイメージで動いていますが、ブランチには
-マージする新しいコミットがありません。代わりに、各クラウドのパイプラインを環境のブランチで 1 回実行します（名前は
-インフラの dev の既定値で、インフラの CI/CD の設定で決まります）：
-
-```bash
-# AWS（CloudShell）
-aws codebuild start-build --project-name api-service-cicd --source-version dev --region ap-northeast-1
-# Google Cloud（Cloud Shell）
-gcloud builds triggers run github-push-trigger --region=asia-northeast1 --branch=dev
-```
-
-Azure：Azure DevOps でパイプライン `multicloud-api-deploy` を開き、**Run pipeline** でブランチ `dev` を指定します。
-1 つのクラウドのビルドをやり直すとき（失敗したときなど）も同じです。結果はメールで届きます（Azure DevOps は
-パイプラインを実行した人に、AWS と Google Cloud はインフラのアラートの通知先 `ALERT_EMAILS` に）。
-
-## 6. 確認
-
-各クラウドのエンドポイントで確認します：
-
-```bash
-curl https://<endpoint>/healthz   # {"status":"ok","cloud":"<cloud>","version":"<commit>"}
-curl https://<endpoint>/readyz    # データベースが応答し、マイグレーションが適用済みなら 200
-```
-
-`ORIGIN_VERIFY_TOKEN` を設定しているクラウドでは、`/`・`/healthz`・`/readyz` 以外のリクエストに `X-Origin-Verify` ヘッダーが必要です（ない場合は `403`）。上のヘルスチェックはヘッダーなしで使えます。デプロイ済みのエンドポイントで `/graphql` を呼ぶときは、`curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...` のようにヘッダーを付けます。ローカルの compose ではトークンを設定しません。`POST` には、`ALLOWED_ORIGIN` を設定しているクラウドでは、その値と同じ `Origin` ヘッダーが必要です。`/graphql` は、`SESSION_SECRET` があるクラウドではセッションの Cookie も必要です：`curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" -H "Origin: https://<frontend>" -H "Cookie: __Host-session=<value>" -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<endpoint>/graphql`。
-
-続けて、README のローカルテストと同じように、あるクラウドでアイテムを作成し、別のクラウドから
-読み出します。API のログに `Primary: <node> (epoch N)` が出ていることも確認します。
-プライマリ以外のクラウドの API から書き込むと、クラウド間の経路を確認できます。そこで
-`PRIMARY_UNAVAILABLE` になる場合は、多くの場合、そのコンテナからプライマリのデータベースに
-接続できていません（経路、ファイアウォール / セキュリティグループ / NSG、プライベート DNS）。`readyz` が `503` を返す場合は、多くの場合 API がデータベースに接続・ログインできていないか、
-そのノードにマイグレーションが足りません（API のログに名前が出ます）。`DB_*` と、そのノードで
-`scripts/migrate.sh` と `scripts/api-role-setup.sh` を実行したかを確認してください。
-
-変更履歴（ジャーナル）の古い行は、インフラのリポジトリが作るジョブ（`apiContainerConfig.journalPrune`、
-構築の段階 3）が毎日削除します。スクリプト用ホストで定期実行する必要はありません。実行結果の確認と
-手動での削除は [operations.ja.md](operations.ja.md#変更履歴ジャーナル) を参照してください。
-
-## 次に読むもの
-
-- 日々の運用手順：[operations.ja.md](operations.ja.md)
-- 設計：[architecture.ja.md](architecture.ja.md)
+ほかの `DB_<NODE>_*` は、このクラウドの値が既定です。ノードごとに違うときだけ設定します
+（例：`DB_<NODE>_SSLMODE`）。

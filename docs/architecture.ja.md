@@ -38,7 +38,7 @@
 （API は自クラウドのデータベースに、データベース自身の接続先で接続します）。複数のクラウドをそれぞれ単体で
 並べて動かすこともでき、データはクラウドごとに別々です（インフラのリポジトリの `apiContainerConfig.topology`：
 `cluster` または `independent`）。単体で動かしたクラウドを後からクラスタにすると、データが残るのは1つのクラウド
-だけで、他はリセットしてそこからコピーします（[operations.ja.md](operations.ja.md) の「外したノードを戻す」）。
+だけで、他はリセットしてそこからコピーします（[運用](operations.ja.md)）。
 
 ## コンポーネント
 
@@ -127,6 +127,10 @@ INSERT INTO app.write_journal …; COMMIT;
 
 別のクラウドの API から送る SQL は、1 文ごとにクラウド間の往復が発生します。mutation の SQL は少なく保ってください。
 
+計測値（dev、2026-12-29）：3 つのクラウドの合計で、約 220 書き込み/秒。エラーはありませんでした。
+各クラウドで 10 並列のとき p50 は約 0.1 秒、60 並列のとき 0.6〜1 秒でした。並列数を増やすと待ち時間が
+長くなるだけです。
+
 ### 変更履歴（ジャーナル）と冪等キー
 
 すべての書き込みトランザクションは、同じトランザクション内で `COMMIT` と同じ往復で
@@ -146,11 +150,11 @@ INSERT INTO app.write_journal …; COMMIT;
 
 ### 切り替え
 
-`scripts/switchover.sh` でプライマリを移します（[operations.ja.md](operations.ja.md#切り替え)）：
+`scripts/switchover.sh` でプライマリを移します（[運用](operations.ja.md)）：
 
 - **計画的な切り替え**（旧プライマリに接続できる）：旧プライマリに先に新しい世代を設定して
   書き込みを止め、切り替え先がすべてを確定するのを待ってから、他のノードに新しい世代を設定します。
-  書き込みが失敗するのは 1 秒程度です（`PRIMARY_UNAVAILABLE`）。
+  切り替えの間、書き込みは `PRIMARY_UNAVAILABLE` で失敗します。
 - **強制切り替え**（旧プライマリが停止、または他のデータベースから切り離されている、`--force`）：
   旧プライマリにスクリプトから接続できる場合は、先にその書き込みを止めます。接続できる他の各ノードで、
   旧プライマリからのサブスクリプションを無効にし（未確認の書き込みが後から届いて新しいデータを
@@ -160,6 +164,11 @@ INSERT INTO app.write_journal …; COMMIT;
 他ノードから受け取った変更は転送されません（`origin = none`）。残ったノードが旧プライマリから
 受け取った量に差がある場合、少ない方のノードはその書き込みが欠けるので、初期化が必要です
 （スクリプトが警告します）。
+
+計測値（dev、2026-12-29）、強制切り替え：プライマリのデータベースを止めると、旧プライマリの API は 1 分以内に
+`/readyz` が `503` を返し、約 1 分 45 秒後にパブリック DNS から外れました。切り替えのあと、書き込みは再び
+できました。旧データベースを起動すると、その API は約 1 分で DNS に戻りました。1 つのクラウドの API を止めると、
+約 1 分 40 秒で DNS から外れ、復旧してから約 1 分 20 秒で戻りました。
 
 ## レプリケーション
 
@@ -182,7 +191,9 @@ DDL はレプリケーションされません。各マイグレーションは 
 
 各ノードのスロットとサブスクリプションは、スケジュール実行のジョブ（`src/replication-check.ts`。スキーマ `ops` の
 `ops.replication_health()` を使用）が確認します。非アクティブ・消失したスロット、上限を超えて保持される WAL、
-無効または受信が止まったサブスクリプションがあると失敗します（[operations.ja.md](operations.ja.md#レプリケーションの確認ジョブ)）。
+無効または受信が止まったサブスクリプションがあると失敗します（[運用](operations.ja.md)）。
+
+計測値（dev、2026-12-29）：書き込みの変更は、約 50〜120 ミリ秒で他のクラウドから見えます。
 
 ## 認証
 
@@ -212,7 +223,7 @@ DDL はレプリケーションされません。各マイグレーションは 
 
 ## 設定
 
-環境変数を `src/config.ts` で読みます。[.env.sample](../.env.sample) と README を参照してください。
+環境変数を `src/config.ts` で読みます。[.env.sample](../.env.sample) と[環境変数](#環境変数)を参照してください。
 各 API は全ノードの接続設定を必要とします（自ノードは `DB_*`、`PEER_NODES` の他ノードは `DB_<NODE>_*`）。
 クラウドではコンテナ基盤が設定し、パスワードは各クラウドのシークレットストアから渡します。
 
@@ -226,11 +237,93 @@ DDL はレプリケーションされません。各マイグレーションは 
 | Google Cloud | `cloudbuild.yaml`（Cloud Build） | Cloud Run |
 | Azure | `azure-pipelines.yml`（Azure Pipelines） | Container Apps |
 
-ビルド段階では、まず本番で使う依存に既知の脆弱性がないかを調べます（`npm audit`。`docs/operations.ja.md` の「脆弱性の検査」）。次に `npm test` を実行します。テストが失敗すると（マイグレーションの不足や `generated/schema.graphql` の古さを含む）ビルドが止まり、どのクラウドにもデプロイされません。パイプラインはコミットを `APP_VERSION` として渡し、ヘルスチェックがそれを返します。新しい版は、そのクラウドの DB にマイグレーションが適用されるまで準備完了（`/readyz`）になりません（`src/migrations.ts`）。DB の更新を忘れても、コンテナ基盤は古い版でサービスを続けます。
+ビルド段階では、まず本番で使う依存に既知の脆弱性がないかを調べます（`npm audit`）。次に `npm test` を実行します。テストが失敗すると（マイグレーションの不足や `generated/schema.graphql` の古さを含む）ビルドが止まり、どのクラウドにもデプロイされません。パイプラインはコミットを `APP_VERSION` として渡し、ヘルスチェックがそれを返します。新しい版は、そのクラウドの DB にマイグレーションが適用されるまで準備完了（`/readyz`）になりません（`src/migrations.ts`）。DB の更新を忘れても、コンテナ基盤は古い版でサービスを続けます。
 
 パイプライン、トリガー、変数はインフラのリポジトリで作成します。
 
-## 予定している変更
+## リファレンス
 
-- **フェーズ 3：MySQL。** DB に依存する部分（確認待ち、切り替え、SQL の方言）をアダプターに分離します。
-  3 クラウドのマネージド MySQL での PoC の後に行います。
+### 環境変数
+
+API は環境変数から設定を読みます（`src/config.ts`）。[.env.sample](../.env.sample) を
+参照してください。ローカル環境では `compose.yaml` が設定します。クラウドでは
+コンテナ基盤が設定し、シークレットは各クラウドのシークレットストアから渡します。各クラウドのコンテナの設定：
+[はじめに](getting-started.ja.md#コンテナの設定)。
+
+| 変数               | 説明                                                |
+| ------------------ | --------------------------------------------------- |
+| `CLOUD_ID`         | このインスタンスが動くクラウド（`aws`、`google`、`azure`） |
+| `PORT`             | 待ち受けポート（既定 `8080`）                       |
+| `GRAPHIQL_ENABLED` | `true` で `/graphql` に GraphiQL を提供（ローカル専用） |
+| `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上。どのクラウドでも同じ値にします。設定がないと API は起動しません（`GRAPHIQL_ENABLED=true` のときを除く。その場合はセッションを確認せず、`/auth/*` も提供しません）。ジョブのスクリプトには不要です。変更すると全員がログアウトします |
+| `ORIGIN_VERIFY_TOKEN` | 設定すると、`GET /`・`/healthz`・`/readyz` 以外のすべてのリクエストに、この値と同じ `X-Origin-Verify` ヘッダーが必要です。ない場合は `403` を返します。空なら確認しません（既定） |
+| `ALLOWED_ORIGIN` | 設定すると（例：`https://app.example.com`）、すべての `POST` に、この値と同じ `Origin` ヘッダーが必要です。ない場合は `403` を返します。`http` か `https` のオリジンだけです。空なら確認しません（既定） |
+| `APP_VERSION`      | イメージのコミット。ヘルスチェックの応答に含める（`Dockerfile` が設定。既定 `unknown`） |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | 自クラウドのデータベース |
+| `DB_SSLMODE`       | `disable`、`require`（既定）、`verify-full`         |
+| `DB_SSL_CA_FILE`   | `verify-full` 用の CA バンドル                      |
+| `DB_POOL_MAX`      | 自クラウドのデータベースのコネクションプールのサイズ（既定 `4`） |
+| `DB_PEER_POOL_MAX` | `PEER_NODES` の各ノードのコネクションプールのサイズ。書き込みに使う（既定 `3`） |
+| `PEER_NODES`       | 他のノード（カンマ区切り。例：`google,azure`）      |
+| `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | `PEER_NODES` の各ノードのデータベース（必須） |
+| `DB_<NODE>_PORT`, `_NAME`, `_USER`, `_SSLMODE`, `_SSL_CA_FILE` | 任意。省略時は自クラウドの `DB_*` と同じ（ポートは `5432`） |
+| `WRITE_ACK_PEERS`  | 書き込みを確認する必要がある他ノードの数（既定 `1`。他ノードがなければ `0`） |
+| `WRITE_ACK_TIMEOUT_MS` | 確認を待つ時間（既定 `3000`）                   |
+| `PRIMARY_REFRESH_INTERVAL_MS` | プライマリを確認する間隔（既定 `5000`）  |
+| `JOURNAL_RETENTION_DAYS` | ジャーナルの削除ジョブ（`node dist/prune.js`）のみ：書き込みと冪等キーを保持する日数（既定 `30`） |
+| `REPLICATION_MAX_SLOT_WAL_BYTES` | レプリケーションの確認ジョブ（`node dist/replication-check.js`）のみ：1 つのサブスクライバーのために保持する WAL の上限（バイト。超えると失敗。既定 `1073741824`、1 GiB） |
+| `REPLICATION_MAX_RECEIVE_DELAY_MINUTES` | レプリケーションの確認ジョブのみ：パブリッシャーからメッセージが届かない時間の上限（分。超えると失敗。既定 `10`） |
+
+### エラー
+
+`BAD_USER_INPUT`、`NOT_FOUND`、`VERSION_CONFLICT` のほかに、書き込みは次のエラー
+（`extensions.code`）で失敗することがあります：
+
+| コード | 意味 | クライアントの対応 |
+| --- | --- | --- |
+| `UNAUTHENTICATED` | `/graphql`・`/auth/me`：有効なセッションがない（未ログイン、期限切れ、利用者が無効） | ログインし直す |
+| `INVALID_CREDENTIALS` | `/auth/login`：メールアドレスかパスワードが違う、または無効な利用者。どちらかは言わない | メッセージを出す。どの部分が違ったかは言わない |
+| `BAD_USER_INPUT` | `/auth/login`：本文が、文字列の `email` と `password` を持つ JSON ではない（`400`） | リクエストを直す |
+| `PRIMARY_UNAVAILABLE` | プライマリが不明・接続できない・切り替わった直後。何も書き込まれていない | 少し待って再送 |
+| `COMMIT_UNCONFIRMED` | プライマリに送ったが、コミットされたか・他クラウドに複製されたかが不明 | 同じ `idempotencyKey` で再送するか、再送の前に読み取りで確認 |
+| `IDEMPOTENCY_KEY_REUSED` | その `idempotencyKey` は別の書き込みに使用済み、または別の利用者が使用済み | 書き込みごとに新しいキーを使う |
+| `CONSTRAINT_VIOLATION` | 一意制約または外部キーが書き込みを拒否した | 入力を直す |
+| `TOO_MANY_ROWS` | 条件指定の更新・削除の対象が `maxRows` を超えた。何も書き込まれていない | `where` を絞る |
+| `QUERY_TIMEOUT` | 名前付きクエリが `timeoutMs` を超えた | パラメータを絞る |
+
+ログインの試行回数の制限（`LOCKED`、HTTP `429`）は、[書籍管理アプリのサンプル](books-app.ja.md#68-ログインの試行回数の制限)
+を見てください。
+
+### 冪等キー
+
+すべての mutation は任意の引数 `idempotencyKey`（1〜200 文字。例：書き込みごとにクライアントが生成した
+UUID）を受け付けます。同じキー・同じ引数で再送すると、書き込みをやり直さずに最初の結果を返します。
+別のクラウドの API 経由でも、切り替えの後でも同じです。これにより、`COMMIT_UNCONFIRMED`・
+`PRIMARY_UNAVAILABLE`・タイムアウトの後の再送が安全になります：
+
+```graphql
+mutation {
+  createItem(input: {name: "hello"}, idempotencyKey: "7f9c…") { id }
+}
+```
+
+キーは、変更履歴（ジャーナル）がその書き込みを保持している間だけ有効です
+（毎日の削除ジョブ。既定 30 日。手動では `scripts/journal-prune.sh`）。
+
+### エンドポイント
+
+| パス       | 説明                                         |
+| ---------- | -------------------------------------------- |
+| `/`, `/healthz` | liveness（データベースにアクセスしない）|
+| `/readyz`  | readiness：自クラウドのデータベースが応答し、イメージに含まれるマイグレーションがすべて適用済み（そのノードで `scripts/migrate.sh` を実行するまで `503`）。プライマリは確認しない |
+| `/graphql` | GraphQL API（`SESSION_SECRET` があるときは `POST` だけで、セッションが必要） |
+| `/auth/login` | `POST` で JSON `{email, password}`。`200` と `user`、セッションの Cookie。失敗は `401` `INVALID_CREDENTIALS` |
+| `/auth/logout` | `POST`。`204`、Cookie を消す |
+| `/auth/me` | `GET`。有効なセッションなら `200` と `user`。ないなら `401` `UNAUTHENTICATED` |
+
+すべてのパスは `/api` を付けても同じように使えます（`/api/graphql` は `/graphql`、`/api/healthz` は `/healthz`、`/api` は `/`）。フロントエンドはこの接頭辞を使います。`ORIGIN_VERIFY_TOKEN` を設定すると、`/`・`/healthz`・`/readyz`（`/api` を付けた場合も含む）以外のパスには `X-Origin-Verify: <token>` ヘッダーが必要です。ない場合は `403` を返します。
+
+`SESSION_SECRET` があるときは、ほかのパスもセッションが必要です（なければ `401`、あれば `404`）。`/graphql` は、`POST` 以外のメソッドに `405` を返します。`/graphql` とログインは `application/json` だけを受けます（ほかは `415`）。本文は `/graphql` が 100 KB まで、ログインが 4 KB までです（超えると `413`）。`ALLOWED_ORIGIN` を設定すると、すべての `POST` にその `Origin` が必要です（ない場合は `403`）。ログインは、同じメールアドレスで 5 回失敗すると、そのメールアドレスを 15 分間ロックします（`LOCKED`、`429`、`Retry-After` 付き）。詳しくは [書籍管理アプリのサンプル](books-app.ja.md#6-利用者とログイン) を見てください。
+
+ヘルスチェックはどれも `{"status", "cloud", "version"}` を返します。`version` はイメージのビルド元の
+コミットで、すべてのクラウドで同じ版が動いているかの確認に使います。

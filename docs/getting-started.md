@@ -2,380 +2,449 @@
 
 [日本語](getting-started.ja.md)
 
-This guide covers the first deployment to the clouds. For the development
-environment and local testing, see the [README](../README.md).
+This guide sets up the databases and the API on AWS, Google Cloud and Azure.
+For the local environment, see [Local development](local-development.md). Daily
+work after the setup is in [Operations](operations.md).
 
 ## Overview
 
-| # | Step | Where | Details |
+| Step | What to do | Where | Chapter |
 | --- | --- | --- | --- |
-| 1 | Build the infrastructure at build stage 1 (`npm run build-stage` shows it) | Infrastructure repository: `cdktn diff`, `cdktn deploy` | Infrastructure getting-started and operations ("Deploy", "Deploy again after a destroy") |
-| 2 | Set the passwords on every cloud (the same values): `scripts/secrets-set.sh <cloud>` | Each cloud's Cloud Shell or VM; Azure only from its VM (the Key Vault is in the VNet) | Section 2 below |
-| 3 | `npm run build-stage -- 2`, `cdktn deploy` (the Azure Container App then references the Key Vault secret) | Infrastructure repository | Infrastructure operations, "Build an environment" |
-| 4 | Set up the databases and create the first user | Clouds alone: each cloud's VM. A cluster: one VM of any cloud (the databases are private) | Sections 2–3 below |
-| 5 | Deploy the API: merge into the environment's branch; right after the infrastructure is built (nothing new to merge), run each cloud's pipelines once: `scripts/run-pipelines.sh` starts all six and shows the results | GitHub (pull request) or `scripts/run-pipelines.sh` (signed in to the CLIs); each cloud's CI/CD builds and deploys | Section 5, [operations.md](operations.md#releases) |
-| 6 | Verify | Your machine | Section 6 |
-| 7 | `npm run build-stage -- 3`, `cdktn deploy` (readiness checks on `/readyz`, journal pruning jobs) | Infrastructure repository | Infrastructure operations, "Build an environment" (step 8) |
+| 0 | Build the infrastructure at build stage 1 | Infrastructure repository ([operations](https://github.com/Otazoman/cdktn_multicloud_webinfra/blob/main/app/docs/operations.md)) | Before this guide |
+| 1 | Set the same two database passwords on every cloud | Azure VM (one VM for all three clouds) | [Set the passwords](#set-the-passwords) |
+| 2 | Build the infrastructure at build stage 2 (`npm run build-stage -- 2`, `cdktn deploy`) | Infrastructure repository ([operations](https://github.com/Otazoman/cdktn_multicloud_webinfra/blob/main/app/docs/operations.md)) | The Azure Container App reads the Key Vault secret set in step 1 |
+| 3 | Set up the databases: a cluster, or one cloud alone | Azure VM (cluster), or each cloud's VM | [Set up a cluster](#set-up-a-cluster), [Use one cloud alone](#use-one-cloud-alone) |
+| 4 | Create the first user | Asked by the step 3 script | [First user](#first-user) |
+| 5 | Deploy the API | Azure VM | [Deploy the API](#deploy-the-api) |
+| 6 | Build the infrastructure at build stage 3 (`npm run build-stage -- 3`, `cdktn deploy`) | Infrastructure repository ([operations](https://github.com/Otazoman/cdktn_multicloud_webinfra/blob/main/app/docs/operations.md)) | After the API is deployed (readiness checks, journal pruning jobs) |
+| 7 | Check the endpoints and sign out | Azure VM, and a browser | [Verify](#verify) |
 
-Steps 1–3 build the infrastructure; from step 4 on it is this repository's work.
-`cdktn deploy` runs three times: steps 1, 3 and 7 (the infrastructure
-operations, "Build an environment", explains why). Later releases need only
-the merge.
+### Notes
 
-## 1. Prerequisites
+- The clouds must already be built at build stage 1 by the infrastructure
+  repository (`cdktn_multicloud_webinfra`): the network, a PostgreSQL 18
+  database with logical replication, the container service and load balancer,
+  the CI/CD pipeline, and the secret store.
+- Step 2 must come after step 1: the Azure Container App cannot start until
+  its Key Vault secret exists.
+- Two topologies, set in the infrastructure (`apiContainerConfig.topology`):
+  - **Cluster** (two or three clouds): the clouds share one set of data. Needs
+    the site-to-site VPN and the private DNS between the clouds.
+  - **Clouds alone** (`independent`): each cloud has its own data. No VPN and no
+    private DNS.
 
-The APIs run in one of two ways (set in the infrastructure repository,
-`apiContainerConfig.topology`):
+## Prepare the VM and sign in
 
-- **Cluster** (two or three clouds): the clouds share one set of data. Every
-  API reads from its own cloud's database and writes to the primary, and the
-  databases replicate. Needs the VPN and the private DNS between the clouds.
-- **Clouds alone** (`independent`, or a database on one cloud only): each
-  cloud's API uses only its own database and has its own data. No VPN or
-  private DNS. Useful to try a cloud on its own; turning such clouds into a
-  cluster later keeps the data of one of them only (the others are reset
-  and copied from it: [operations.md](operations.md#adding-a-removed-node-back)).
+**When**: once, on the Azure VM. The Key Vault is reachable only from the Azure
+VNet, so this VM is used for every step that needs all three clouds.
 
-The infrastructure repository (`cdktn_multicloud_webinfra`) must have
-created, for every participating cloud:
+### Basic commands
 
-- the network and, for a cluster, the site-to-site VPN between the clouds,
-  with private DNS
-- a PostgreSQL 18 database with logical replication enabled
-  (`rds.logical_replication`, `cloudsql.logical_decoding`, or
-  `wal_level = logical` on Azure)
-- the container service (ECS / Cloud Run / Container Apps) and its load balancer
-- the CI/CD pipeline that builds this repository (`buildspec.yml`,
-  `cloudbuild.yaml`, `azure-pipelines.yml`)
-- secrets for the database passwords in the cloud's secret store
-- for a cluster, network access on port 5432 from **each cloud's
-  containers to every cloud's database** (writes go to the primary, which
-  can be on any cloud), in addition to database-to-database access for
-  replication
+1. On the Azure VM, install bash, `psql` 15 or later, and Node.js 24. Node.js is needed only for the first user (see [First user](#first-user)).
+2. On the Azure VM, clone the repository. If it is already cloned, run `git pull` instead, then switch to the branch of the environment you set up (for example `dev`):
 
-You also need a host to run the database scripts:
+   ```bash
+   git clone https://github.com/Otazoman/multipleclouds-api-app.git
+   cd multipleclouds-api-app
+   git switch dev
+   ```
 
-- reachable to every database over the private network (for example a VM
-  in one of the clouds)
-- bash and `psql` 15 or later
-- a clone of this repository
+3. Sign in to the three CLIs, one after another:
 
-## 2. Passwords and node settings
+   ```bash
+   aws login --remote --region ap-northeast-1
+   gcloud auth login --no-launch-browser
+   gcloud config set project <project id>
+   az login --use-device-code
+   ```
 
-### Passwords
+   Success: `aws sts get-caller-identity` shows your account, and `az account show` shows your subscription.
 
-Choose two passwords once and keep them (e.g. in a password manager):
+### If an error occurs
 
-- **API (`app_api`): one password for every node.** Every API connects to
-  every node (writes go to the primary, which can be any of them), so each
-  cloud's containers hold every node's password anyway; one value keeps the
-  secret stores simple. The containers read `DB_PASSWORD` and every
-  `DB_<NODE>_PASSWORD` from their own cloud's secret `db-api-password`.
-- **Replication (`app_repl`): one password for every node too** (a cluster
-  only). Only the scripts use it; with one value, the scripts can run on any
-  one VM and read every password from that cloud's own secret store.
+| Message | Cause | Fix |
+| --- | --- | --- |
+| The CLI reports that you are not signed in | The CLI is not signed in on this VM | Sign in again (step 3) |
+| The Key Vault cannot be reached | The command runs outside the Azure VNet | Run it on the Azure VM |
 
-```bash
-openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32; echo   # run twice: API, replication
-```
+### Notes
 
-Set them in **every** cloud's secret store, one command per cloud, signed in
-to that cloud's CLI (infrastructure operations, "Secrets"): AWS and Google
-Cloud from Cloud Shell or their VM, Azure from its VM (the Key Vault is
-reachable only from the Azure VNet):
+- Sign out of the three CLIs when the setup is finished: see [Verify](#verify).
+- If you prefer, AWS and Google Cloud steps can run from their own CloudShell or
+  Cloud Shell with the same values. Azure steps must run on the Azure VM.
 
-```bash
-git clone https://github.com/Otazoman/multipleclouds-api-app.git   # or git pull
-cd multipleclouds-api-app
-scripts/secrets-set.sh aws        # google / azure on the other clouds
-```
+## Set the passwords
 
-| Prompt | Answer |
-| --- | --- |
-| `API password` | The API password (pasted, not echoed) |
-| `Replication password` | The replication password; Enter leaves it unchanged (clouds alone do not use it) |
+**When**: once, before the database setup. Run it again to change the passwords: see [Operations](operations.md#change-the-database-passwords).
 
-It checks the sign-in, sets `db-api-password` and `db-repl-password` of that
-cloud, reads them back to check them and ends with `Done`. The values do not
-appear on the screen, in the shell history or in the process list. Safe to
-run again (e.g. to change a password; then also run the role setup again,
-[operations.md](operations.md#passwords)). The secret names default to the
-infrastructure's dev environment; override them in the environment
-(`AWS_API_SECRET`, `AWS_REPL_SECRET`, `GOOGLE_API_SECRET`,
-`GOOGLE_REPL_SECRET`, `AZURE_KEY_VAULT`, `AZURE_API_SECRET`,
-`AZURE_REPL_SECRET`, `AWS_REGION`).
+### Basic commands
 
-### Node settings (by hand)
+1. On the Azure VM, make two passwords and keep them in a password manager. Run the command twice, once for the API password and once for the replication password:
 
-**Clouds alone**: run `scripts/node-setup.sh <cloud>` on each cloud's VM
-(section 3). **A cluster**: run `scripts/cluster-setup.sh` on one VM
-(section 3). Neither needs a node settings file.
+   ```bash
+   openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32; echo
+   ```
 
-To run the scripts of section 3 by hand instead (e.g. other names or
-another infrastructure), create the node settings and export the passwords
-in the shell; do not write passwords in the file (it is ignored by git):
+2. On the Azure VM, in the repository directory, run the script for each cloud, with the same two values every time:
 
-```bash
-cp replication/nodes.env.sample replication/nodes.env
-export NODE_<N>_ADMIN_PASSWORD=... NODE_<N>_API_PASSWORD=... NODE_<N>_REPL_PASSWORD=...   # for each node
-```
+   ```bash
+   scripts/secrets-set.sh aws
+   scripts/secrets-set.sh google
+   scripts/secrets-set.sh azure
+   ```
+
+   | Prompt | Answer |
+   | --- | --- |
+   | `API password` | The API password (pasted, not shown) |
+   | `Replication password` | The replication password. Press Enter to keep the current value (clouds alone do not use it) |
+
+   Success: each script reads the values back and ends with `Done`.
+
+### If an error occurs
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| The CLI reports that you are not signed in | The CLI is not signed in on this VM | Sign in ([Prepare the VM and sign in](#prepare-the-vm-and-sign-in)) and run again |
+| The Key Vault cannot be read or written | The command runs outside the Azure VNet | Run `scripts/secrets-set.sh azure` on the Azure VM |
+
+### Notes
+
+- The API password is one value for every database node. The replication
+  password is one value too, and only a cluster uses it.
+- AWS and Google Cloud can be set from their own CloudShell or Cloud Shell
+  (`scripts/secrets-set.sh aws` / `google`) instead, with the same values.
+  Azure must be set from the Azure VM.
+- The values are not shown on the screen, in the shell history or in the
+  process list. The script is safe to run again.
+- Secret names default to the dev environment of the infrastructure. Override
+  them in the environment when they differ: `AWS_API_SECRET`, `AWS_REPL_SECRET`,
+  `GOOGLE_API_SECRET`, `GOOGLE_REPL_SECRET`, `AZURE_KEY_VAULT`, `AZURE_API_SECRET`,
+  `AZURE_REPL_SECRET`, `AWS_REGION`.
+
+## Set up a cluster
+
+**When**: the clouds share one set of data (two or three clouds). Run this once, after the passwords are set on every cloud and the build stage 2 deploy is done.
+
+### Basic commands
+
+1. On the Azure VM, signed in to the three CLIs ([Prepare the VM and sign in](#prepare-the-vm-and-sign-in)), in the repository directory:
+
+   ```bash
+   scripts/cluster-setup.sh azure --primary aws
+   ```
+
+   `azure` is the cloud of this VM. `--primary aws` makes AWS the first primary.
+2. Answer the prompts:
+
+   | Prompt | Answer |
+   | --- | --- |
+   | `Database admin password of <node> (<user>)` | The admin password of that node, from the `.env.<env>` of the infrastructure. Not shown. Press Enter to repeat the previous node's value |
+   | `Set up the cluster ... ? [y/N]` | Check the settings shown, then `y` |
+
+3. Success: the status at the end shows the same primary and epoch on every node, every subscription enabled, every slot active, and no errors.
+
+### If an error occurs
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| The script stops and names a database that is not reachable | The VPN, the private DNS, or port 5432 in the firewall, security group or NSG | Check the network, then run the script again |
+| `password authentication failed for user "..."` | The admin user name differs from the one the database was created with | Run it again with the right name, for example `NODE_AZURE_ADMIN_USER=<admin user> scripts/cluster-setup.sh azure --primary aws`. Nothing was changed |
+| The private DNS names do not resolve | The infrastructure runs the cluster without private DNS | Put the line that the infrastructure's deploy printed (output `cluster-setup-hosts`) before the command (see Notes) |
+| A subscription cannot connect in the status | The VPN, the firewall or security group rules for port 5432, or `REPL_HOST` | Check them, then run `scripts/replication-status.sh` |
+
+### Notes
+
+- The script does the following: `database-create.sh`, `migrate.sh`,
+  `api-role-setup.sh`, `replication-setup.sh`, `switchover.sh <first primary>`,
+  `replication-status.sh`. It connects to every database by its private DNS name
+  and reads the API and replication passwords from the secret store of the VM's
+  cloud. Nothing is written to a file.
+- The default names are for the dev environment: `aurora-postgres.aws.inner`,
+  `cloudsql-postgres.google.inner`, `postgres-prod.azure.inner`. The admin users
+  are `root`, `root` and `azuredbadmin`. Override them in the environment when they
+  differ: `NODES`, `NODE_<NODE>_HOST`, `NODE_<NODE>_ADMIN_USER`,
+  `NODE_<NODE>_REPL_HOST`.
+- Without `--primary`, the first primary is the cloud of this VM. Later runs keep
+  the current primary unless `--primary` names another node (a planned switchover:
+  [Operations](operations.md#move-the-primary-planned)).
+- `scripts/cluster-setup.sh azure --status` only shows the status. It asks for the
+  admin passwords and changes nothing. When a node is down, name only the
+  reachable nodes: `NODES="aws azure" scripts/cluster-setup.sh azure --status`.
+- `--force <node>` is the forced switchover when the primary is down:
+  [Operations](operations.md#switch-over-when-the-primary-is-down-forced).
+- Without the private DNS, put the line of the infrastructure's deploy before the
+  command, and the databases reach each other by those addresses:
+
+  ```bash
+  NODE_AWS_HOST=<Aurora endpoint> NODE_GOOGLE_HOST=<Cloud SQL IP> NODE_AZURE_HOST=<Azure IP> scripts/cluster-setup.sh azure --primary aws
+  ```
+
+  If the Azure database's address changes, run it again with the new line.
+- The script is safe to run again, for example for the migrations of a release.
+
+## Use one cloud alone
+
+**When**: a cloud runs its own API and its own database, with its own data. No VPN and no other clouds are needed.
+
+### Basic commands
+
+1. On the VM of that cloud (AWS: CloudShell or a VM; Google Cloud: Cloud Shell or a VM; Azure: the Azure VM), sign in to that cloud's CLI only:
+
+   ```bash
+   aws login --remote --region ap-northeast-1          # AWS
+   gcloud auth login --no-launch-browser               # Google Cloud
+   az login --use-device-code                          # Azure
+   ```
+
+2. Clone the repository and switch to its branch ([Prepare the VM and sign in](#prepare-the-vm-and-sign-in), step 2).
+3. Run the script with the cloud of this machine:
+
+   ```bash
+   scripts/node-setup.sh aws        # google / azure on those clouds' VMs
+   ```
+
+4. Answer the prompts. The script asks only for what it cannot read from the cloud:
+
+   | Prompt | Answer |
+   | --- | --- |
+   | `Database address [...]` | Press Enter to keep the value found, or type the address |
+   | `Database admin user [...]` | Press Enter to keep the value found, or type the user |
+   | `Database admin password` | The admin password (not shown) |
+   | `API password` | Asked only when the `db-api-password` secret cannot be read (not shown) |
+   | `Set up ... ? [y/N]` | `y` after checking the settings |
+
+5. Success: the script ends with `Done: <cloud> runs alone ...`.
+
+### If an error occurs
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| The script asks for the address or the admin user | The CLI is not signed in, so the cloud's values cannot be read | Sign in (step 1), or type the values |
+| The script stops because the secret still has its dummy value | `db-api-password` was not set | Run `scripts/secrets-set.sh <cloud>` ([Set the passwords](#set-the-passwords)) |
+| The script fails on a name that does not exist | The infrastructure uses other names | Set the names in the environment (see Notes) and run again |
+
+### Notes
+
+- The script does the following: `database-create.sh`, `migrate.sh`,
+  `api-role-setup.sh`, `switchover.sh <cloud>`, `replication-status.sh`, for
+  this one node. No `replication/nodes.env` is needed. The temporary settings
+  file has no passwords and is deleted at the end.
+- Override the names when they differ: `AWS_REGION`, `AWS_DB_CLUSTER`,
+  `AWS_API_SECRET`, `GOOGLE_SQL_INSTANCE`, `GOOGLE_API_SECRET`,
+  `AZURE_RESOURCE_GROUP`, `AZURE_DB_SERVER`, `AZURE_KEY_VAULT`, `AZURE_API_SECRET`.
+  Example: `AZURE_KEY_VAULT=multicloud-kv-001-stg scripts/node-setup.sh azure`.
+- The script is safe to run again, for example for the migrations of a new release.
+
+## First user
+
+**When**: the database has no user yet. `cluster-setup.sh` and `node-setup.sh` ask for the first user at their end. Nothing is asked when a user already exists.
+
+### Basic commands
+
+1. When the setup asks, answer the prompts:
+
+   | Prompt | Answer |
+   | --- | --- |
+   | `Email of the first user (Enter: skip):` | The login email (stored in lower case). Press Enter to skip |
+   | `Display name:` | The name shown in the app |
+   | `Password:` and `Repeat password:` | 12 to 128 characters, not shown |
+
+2. Success: the setup ends. A wrong or short password is asked again.
+
+### If an error occurs
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| The output shows a command to run after installing Node.js | Node.js is missing or older than 24 | Install Node.js 24 on the VM, then run `scripts/cluster-setup.sh <cloud>` or `scripts/node-setup.sh <cloud>` again |
+
+### Notes
+
+- The database setup is complete even when Node.js is missing. Only the user is not created.
+- To skip the user, press Enter at the email prompt. Run the setup again later to create one.
+- Add or change other users later: [Operations](operations.md#manage-users).
+
+## Deploy the API
+
+**When**: after the databases are set up, and for each release. Right after the infrastructure is built, the registries are empty and no commit is new, so run each cloud's pipeline once. Later releases are a merge into the branch of the environment: [Operations](operations.md#release-a-change).
+
+### Basic commands
+
+1. On the Azure VM, signed in to the three CLIs, in the repository directory, run the script for all three clouds (or name some: `scripts/run-pipelines.sh aws google`):
+
+   ```bash
+   scripts/run-pipelines.sh
+   ```
+
+   Success: the script prints one result table. Its exit code is `0` only when every pipeline succeeded.
+2. Start any pipeline by hand, on the branch `dev`:
+   - AWS (CloudShell): `aws codebuild start-build --project-name api-service-cicd --source-version dev --region ap-northeast-1`
+   - Google Cloud (Cloud Shell): `gcloud builds triggers run github-push-trigger --region=asia-northeast1 --branch=dev`
+   - Azure: in Azure DevOps, open the pipeline `multicloud-api-deploy`, select **Run pipeline**, and choose the branch `dev`.
+
+   Success: each build ends successfully. The results are emailed: Azure DevOps to the person who ran the pipeline, AWS and Google Cloud to the alert recipients (`ALERT_EMAILS` of the infrastructure).
+
+### If an error occurs
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| Azure DevOps refuses `az login` in `run-pipelines.sh` | The script cannot sign in to Azure DevOps | Start the Azure pipeline by hand in Azure DevOps (step 2) |
+| The script reports that a cloud is not signed in, and its runs are not started | The CLI of that cloud is not signed in | Sign in ([Prepare the VM and sign in](#prepare-the-vm-and-sign-in)) and run the script with that cloud's name |
+| A build fails | The tests or the build failed | Open the build log (the table shows its link), fix the cause, and run that cloud's pipeline again |
+| The script exits with `1` | A pipeline failed, did not finish within `WAIT_MINUTES`, or was refused | Read the table. The other clouds keep running. Run the failed clouds again |
+
+### Notes
+
+- Each cloud builds the same image. The build runs the tests and a check of the
+  production dependencies. A new version becomes ready (`/readyz`) only after its
+  migrations are applied on that cloud's database.
+- The pipeline names are the defaults of the infrastructure's dev environment.
+- After the API is deployed, build stage 3 of the infrastructure turns on the
+  readiness checks and the journal pruning jobs (overview, step 6).
+
+## Verify
+
+**When**: after the API is deployed on every cloud.
+
+### Basic commands
+
+1. On the Azure VM, check each cloud through the frontend entry of that cloud. Replace `<frontend host>` with the cloud's public frontend host:
+
+   ```bash
+   curl https://<frontend host>/api/healthz   # {"status":"ok","cloud":"<cloud>","version":"<commit>"}
+   curl https://<frontend host>/api/readyz    # 200 when the database answers and is migrated
+   ```
+
+   Success: `/api/healthz` shows the same `version` on every cloud, and `/api/readyz` returns `200`.
+2. In a browser, open the public frontend name of a cloud and log in with the first user. Login works only on the public name.
+3. Create a book, then find it in the list and open it. Do this once on each cloud.
+4. Sign out of the CLIs on the Azure VM:
+
+   ```bash
+   aws logout
+   gcloud auth revoke --all
+   az logout
+   ```
+
+### If an error occurs
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| `/api/readyz` returns `503` | The API cannot reach or log in to its database, or a migration is missing there | Check the `DB_*` settings. Run `scripts/migrate.sh` and `scripts/api-role-setup.sh` on that node. The API log names a missing migration |
+| Login fails on the public name | Login works only on the public frontend name | Open the public name of the cloud in the browser |
+| `401` with `UNAUTHENTICATED` when creating or listing books | The session has expired or you are not logged in | Log in again |
+| `PRIMARY_UNAVAILABLE` on a write | The container cannot reach the primary's database | Check the routes, the firewall, the security group or NSG, and the private DNS |
+
+### Notes
+
+- The direct endpoints of each cloud refuse requests without the `X-Origin-Verify`
+  header when `ORIGIN_VERIFY_TOKEN` is set. On AWS, `/healthz` and `/readyz` on the
+  direct endpoint also return `403`. Use the frontend entry above for checks. To call
+  `/graphql` on a direct endpoint, add the header; the value comes from the secret store:
+
+  ```bash
+  curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...
+  ```
+
+  A `POST` on a direct endpoint also needs an `Origin` header with the cloud's
+  `ALLOWED_ORIGIN` value when that is set, and `/graphql` needs the session cookie
+  when the cloud has `SESSION_SECRET`:
+
+  ```bash
+  curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" -H "Origin: https://<frontend host>" -H "Cookie: __Host-session=<value>" -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<endpoint>/graphql
+  ```
+
+- In the API log, look for `Primary: <node> (epoch N)` to see which node is the primary.
+- Old write-journal rows are deleted daily by the job the infrastructure creates.
+  Do not schedule `scripts/journal-prune.sh` on the scripts host. To check the
+  runs or prune by hand, see [Operations](operations.md).
+
+## Set up by hand
+
+**When**: only in special cases, such as other names or another infrastructure. Use the scripts of the chapters above otherwise.
+
+### Basic commands
+
+1. On the VM, in the repository directory, create the node settings file:
+
+   ```bash
+   cp replication/nodes.env.sample replication/nodes.env
+   ```
+
+2. Edit `replication/nodes.env`. Set the settings of each node (table below). Do not write passwords in the file; it is ignored by git.
+3. In the shell, enter the passwords of each node without showing them, and export them. Do not put the values on the command line:
+
+   ```bash
+   read -rsp "admin password of <node>: " p; export NODE_<N>_ADMIN_PASSWORD="$p"; echo
+   read -rsp "API password of <node>: " p; export NODE_<N>_API_PASSWORD="$p"; echo
+   read -rsp "replication password of <node>: " p; export NODE_<N>_REPL_PASSWORD="$p"; echo
+   ```
+
+   Repeat for each node.
+4. Run the scripts in this order:
+
+   ```bash
+   scripts/database-create.sh     # create the database (DB_NAME) on every node
+   scripts/migrate.sh             # create the tables on every node
+   scripts/api-role-setup.sh      # create app_api and grant access to schema "app"
+   scripts/replication-setup.sh   # publications and subscriptions between every pair
+   scripts/switchover.sh <node>   # first primary, e.g. the cloud closest to most users
+   scripts/replication-status.sh  # check
+   ```
+
+   Success: the status shows the same primary on every node, every subscription enabled, every slot active, and no errors.
+5. Remove the passwords from the shell when done:
+
+   ```bash
+   unset p NODE_<N>_ADMIN_PASSWORD NODE_<N>_API_PASSWORD NODE_<N>_REPL_PASSWORD
+   ```
 
 | Setting | Value |
 | --- | --- |
 | `NODE_<N>_HOST` | Database address reachable from this host |
 | `NODE_<N>_REPL_HOST` | Address the other databases use to reach this one (only if different from `HOST`) |
 | `NODE_<N>_ADMIN_USER` | Database admin user created by the infrastructure |
-| `NODE_<N>_REPL_USER`, `NODE_<N>_API_USER` | Keep `app_repl` / `app_api` unless you have a reason to change them |
+| `NODE_<N>_REPL_USER`, `NODE_<N>_API_USER` | Keep `app_repl` and `app_api` unless you have a reason to change them |
 
-## 3. Set up the databases
+### If an error occurs
 
-### A cluster: `scripts/cluster-setup.sh`
+| Message | Cause | Fix |
+| --- | --- | --- |
+| `password authentication failed for user "..."` | The admin user name is wrong | Set `NODE_<N>_ADMIN_USER` to the name the database was created with. Nothing was changed |
+| `database-create.sh` fails because the collations differ | The database exists with another collation | Use the same collation on every node. The default is the builtin `C.UTF-8` (see Notes) |
+| A subscription cannot connect | The VPN, the firewall or security group rules for port 5432, or `REPL_HOST` | Check them, then run `scripts/replication-status.sh` |
 
-Run on **one** VM of any cloud of the cluster, signed in to that cloud's
-CLI only, after the passwords are set on every cloud (section 2):
+### Notes
 
-```bash
-git clone https://github.com/Otazoman/multipleclouds-api-app.git   # or git pull
-cd multipleclouds-api-app
-git switch <branch to release>           # e.g. dev
-scripts/cluster-setup.sh aws             # the cloud of this VM: aws / google / azure
-```
+- `database-create.sh` prints the collation of the database on every node. Reads
+  come from each cloud's own database, so every node needs the same collation.
+  The database is created with PostgreSQL's builtin `C.UTF-8` locale.
+  `DB_CREATE_OPTIONS` in `replication/nodes.env` changes it; it is used only when
+  the database is created. The infrastructure does not create this database.
+- Every script is safe to run again.
 
-| Prompt | Answer |
-| --- | --- |
-| `Database admin password of <node> (<user>)` | The node's admin password (`.env.<env>` of the infrastructure; not echoed). Enter repeats the previous node's |
-| `Set up the cluster ... ? [y/N]` | Check the settings and answer `y` |
+## Reference
 
-What it does:
+### Container settings
 
-| Step | Details |
-| --- | --- |
-| Connect | Every database by its private DNS name (`aurora-postgres.aws.inner`, `cloudsql-postgres.google.inner`, `postgres-prod.azure.inner`); admin users `root`, `root`, `azuredbadmin`. The databases reach each other by the same names (Cloud SQL through the infrastructure's peered DNS domains). Stops at once, naming the database, when one is not reachable |
-| Passwords | API and replication passwords from this cloud's secret store; the admin passwords are asked. Nothing is written to a file |
-| Scripts | `database-create.sh`, `migrate.sh`, `api-role-setup.sh`, `replication-setup.sh`, `switchover.sh <first primary>`, `replication-status.sh` |
-| Primary | First setup: the cloud of this VM, or `--primary <node>`. Later runs keep the current primary unless `--primary` names another node (a planned switchover) |
-
-Check the status it prints at the end: on every node the same primary and
-epoch, every subscription enabled, every slot active, no errors. Safe to run
-again (e.g. a release's migrations). `scripts/cluster-setup.sh aws --status`
-only shows that status (e.g. after a database failover): it asks for the
-admin passwords and changes nothing. `--force <node>` is the forced
-switchover when the primary is down ([operations.md](operations.md#forced-switchover)). The names default to the
-infrastructure's dev environment; override them in the environment
-(`NODES`, `NODE_<NODE>_HOST`, `NODE_<NODE>_ADMIN_USER`,
-`NODE_<NODE>_REPL_HOST`, and the secret names as for `secrets-set.sh`).
-
-**Without the private DNS.** When the infrastructure runs the cluster
-without the private DNS (to save its cost; infrastructure operations, "A
-cluster without the private DNS"), the private DNS names do not resolve:
-put the line its deploy printed (output `cluster-setup-hosts`) before the
-command, and the databases reach each other by those addresses:
-
-```bash
-NODE_AWS_HOST=<Aurora endpoint> NODE_GOOGLE_HOST=<Cloud SQL IP> NODE_AZURE_HOST=<Azure IP> scripts/cluster-setup.sh aws
-```
-
-If the Azure database's address changes, run it again with the new line.
-
-**Admin users.** The defaults are those of the infrastructure's dev
-environment (`AWSDB_ROOT_USER`, `GOOGLEDB_ROOT_USER`, `AZUREDB_ROOT_USER` in
-its `.env.<env>`: `root`, `root`, `azuredbadmin`; Azure does not accept
-`root`). When the databases were created with other names, give them when
-running the script (the settings shown before the confirmation include
-them):
-
-```bash
-NODE_AZURE_ADMIN_USER=<admin user> scripts/cluster-setup.sh aws
-```
-
-Give the name the database was created with: changing `.env.<env>` later
-does not rename an existing admin. A wrong name stops `database-create.sh`
-with `password authentication failed for user "..."`; nothing is changed,
-so run again with the right name.
-
-### By hand
-
-With `replication/nodes.env` and the passwords exported (section 2), run in
-this order. Every script is safe to run again.
-
-```bash
-scripts/database-create.sh     # create the database (DB_NAME) on every node
-scripts/migrate.sh             # create the tables on every node
-scripts/api-role-setup.sh      # create app_api and grant access to schema "app"
-scripts/replication-setup.sh   # publications and subscriptions between every pair
-scripts/switchover.sh <node>   # first primary, e.g. the cloud closest to most users
-scripts/replication-status.sh  # check
-```
-
-`database-create.sh` prints the collation of the database on every node
-and fails when they differ: reads come from each cloud's own database, so
-the same rows must sort the same everywhere. It creates the database with
-PostgreSQL's builtin `C.UTF-8` locale (`DB_CREATE_OPTIONS` in
-`replication/nodes.env` changes it). The infrastructure does not create
-this database.
-
-### A cloud alone: `scripts/node-setup.sh`
-
-A cloud alone is a cluster of one node. On that cloud's VM, one command
-runs the scripts above for that node (`replication-setup.sh` is not
-needed) without `replication/nodes.env`:
-
-```bash
-git clone https://github.com/Otazoman/multipleclouds-api-app.git   # or git pull
-cd multipleclouds-api-app
-git switch <branch to be released>      # e.g. dev
-scripts/node-setup.sh aws               # google / azure on those clouds' VMs
-```
-
-It asks for what it cannot find:
-
-| Question | Answer |
-| --- | --- |
-| `Database address [...]` | Enter to keep the value found, otherwise the database address |
-| `Database admin user [...]` | Same; otherwise the admin user of the infrastructure (`.env.<env>`) |
-| `Database admin password` | The admin password (not shown) |
-| `API password` | Asked only when it could not be read: the value of the `db-api-password` secret (not shown) |
-| `Set up ... ? [y/N]` | `y` after checking the settings |
-
-Sign in to the cloud's CLI on the VM first (infrastructure operations,
-"Secrets") to have the address, the admin user (AWS, Azure) and the API
-password read from the cloud. It prints `Done: <cloud> runs alone ...` at
-the end and is safe to run again (e.g. for the migrations of a new release).
-
-What it does:
-
-| Step | Detail |
-| --- | --- |
-| Look up | AWS: the Aurora cluster endpoint and master user, the `multicloud-aws-secret-db-api-password` secret. Google Cloud: the private IP of the only PostgreSQL Cloud SQL instance, the `multicloud-google-secret-db-api-password` secret. Azure: the FQDN and admin login of the only PostgreSQL flexible server of `rg_multicloud`, the `db-api-password` secret of `multicloud-kv-001`. A value that cannot be read is asked for; a secret still at its dummy value stops it |
-| Settings | A temporary node settings file without passwords (`NODES=<cloud>`, `appdb`, `app_api`, SSL `require`), deleted at the end; the passwords stay in the environment of the process |
-| Scripts | `database-create.sh`, `migrate.sh`, `api-role-setup.sh`, `switchover.sh <cloud>`, `replication-status.sh` for that node |
-
-The names default to the infrastructure's dev environment. Override them in
-the environment when they differ: `AWS_REGION`, `AWS_DB_CLUSTER`,
-`AWS_API_SECRET`, `GOOGLE_SQL_INSTANCE`, `GOOGLE_API_SECRET`,
-`AZURE_RESOURCE_GROUP`, `AZURE_DB_SERVER`, `AZURE_KEY_VAULT`,
-`AZURE_API_SECRET` (e.g. `AZURE_KEY_VAULT=multicloud-kv-001-stg
-scripts/node-setup.sh azure`).
-
-### First user
-
-When the database has no user yet, the setup asks for the first user of the
-API (`scripts/first-user.sh`, run at the end of `cluster-setup.sh` and
-`node-setup.sh`). Nothing is asked when a user already exists.
-
-| Question | Answer |
-| --- | --- |
-| `Email of the first user (Enter: skip):` | The login email (stored in lower case). Enter skips the step: run the setup again later to create the user |
-| `Display name:` | The name shown in the app |
-| `Password:` and `Repeat password:` | 12 to 128 characters, not shown. A mismatch or a short password asks again |
-
-It needs Node.js 24 on the VM. When Node.js is missing or older, the
-database setup is still complete: the output shows the command to run after
-installing it.
-
-### Status
-
-In the status output, every node should show the same primary and epoch,
-every subscription should be enabled, every slot active, and the error
-counts `0`. If a subscription cannot connect, check the
-VPN, the firewall / security group / NSG rules for port 5432 and the
-`REPL_HOST` setting.
-
-## 4. Configure the API containers
-
-Each cloud's container must have these environment variables. The
-infrastructure repository sets them on the service its CI/CD deploys to
-(`app/src/config/shared/apicontainer.ts` there), for the clouds whose database is enabled;
-see also [.env.sample](../.env.sample):
+Each cloud's container needs these environment variables. The infrastructure
+repository sets them on the service its CI/CD deploys to
+(`app/src/config/shared/apicontainer.ts` there), for the clouds whose database is
+enabled. All variables: [Architecture: Reference](architecture.md#environment-variables)
+and [.env.sample](../.env.sample).
 
 | Variable | Value |
 | --- | --- |
-| `CLOUD_ID` | `aws`, `google` or `azure` — must match the node name in `NODES` |
+| `CLOUD_ID` | `aws`, `google` or `azure`. Must match the node name in `NODES` |
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | That cloud's database |
 | `DB_USER`, `DB_PASSWORD` | `app_api` and its password (from the secret store) |
 | `DB_SSLMODE` | `require`, or `verify-full` with `DB_SSL_CA_FILE` |
 | `GRAPHIQL_ENABLED` | `false` |
-| `ORIGIN_VERIFY_TOKEN` | The `ORIGIN_VERIFY_TOKEN` of the infrastructure (`.env.<env>`, from the secret store); the frontend entries send it in the `X-Origin-Verify` header. Unset: no check |
-| `ALLOWED_ORIGIN` | The frontend's origin, for example `https://app.example.com`; every `POST` must send it in `Origin`. Unset: no check |
-| `PEER_NODES` | The other nodes, e.g. `google,azure` on AWS |
-| `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | For each node in `PEER_NODES`: its database address reachable from this cloud (private DNS name), and the `app_api` password (the same secret as `DB_PASSWORD`) |
+| `ORIGIN_VERIFY_TOKEN` | The `ORIGIN_VERIFY_TOKEN` of the infrastructure (`.env.<env>`, from the secret store). The frontend entries send it in the `X-Origin-Verify` header. Unset: no check |
+| `ALLOWED_ORIGIN` | The frontend's origin, for example `https://app.example.com`. Every `POST` must send it in `Origin`. Unset: no check |
+| `SESSION_SECRET` | Signs the session cookies. At least 32 bytes, the same in every cloud. Without it the API does not start |
+| `PEER_NODES` | The other nodes, for example `google,azure` on AWS |
+| `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | For each node in `PEER_NODES`: its database address reachable from this cloud (private DNS name), and the `app_api` password (the same value as `DB_PASSWORD`) |
 | `WRITE_ACK_PEERS` | `1` (default) |
 
-The other `DB_<NODE>_*` settings default to this cloud's values; set them
-only where a node differs (e.g. `DB_<NODE>_SSLMODE`).
-
-Two settings of the infrastructure repository depend on the order of the
-first deployment; its build stage (`npm run build-stage -- <stage>`) turns
-them on:
-
-- Stage 2, `azureSecretReady`: an Azure Container App cannot start while
-  the Key Vault secret it references does not exist. Deploy the
-  infrastructure at stage 1, set the secret from the Azure VM, then deploy
-  at stage 2.
-- Stage 3, `readinessProbe` (and the journal pruning jobs): the
-  placeholder images answer only `/`. After the API has been deployed
-  (step 5), deploy the infrastructure at stage 3: the load balancers and
-  platforms then use `/readyz` (readiness, including the migrations) and
-  `/healthz` (liveness).
-
-## 5. Deploy
-
-Each environment deploys its own branch: `dev`, `staging` or `prod`
-([operations.md](operations.md#releases)). Merge into the environment's
-branch; each cloud builds the image (the build runs the tests) and rolls out
-a new revision:
-
-- AWS: CodeBuild → ECR → ECS Blue/Green (the build fails if the service
-  does not become stable)
-- Google Cloud: Cloud Build → Artifact Registry → Cloud Run
-- Azure: Azure Pipelines → ACR → Container Apps
-
-Right after the infrastructure is built (also after a destroy), the
-registries are empty and the containers run placeholder images, but the
-branch has no new commit to merge. Run each cloud's pipeline once on the
-environment's branch instead (the names are the infrastructure's dev
-defaults, set in its CI/CD configuration):
-
-```bash
-# AWS (CloudShell)
-aws codebuild start-build --project-name api-service-cicd --source-version dev --region ap-northeast-1
-# Google Cloud (Cloud Shell)
-gcloud builds triggers run github-push-trigger --region=asia-northeast1 --branch=dev
-```
-
-Azure: in Azure DevOps, open the pipeline `multicloud-api-deploy`, **Run
-pipeline**, branch `dev`. Use the same commands to run one cloud's build
-again (e.g. after it failed). The results are emailed: Azure DevOps to the
-person who ran the pipeline, AWS and Google Cloud to the infrastructure's
-alert recipients (`ALERT_EMAILS`).
-
-## 6. Verify
-
-For each cloud's endpoint:
-
-```bash
-curl https://<endpoint>/healthz   # {"status":"ok","cloud":"<cloud>","version":"<commit>"}
-curl https://<endpoint>/readyz    # 200 when the database answers and is migrated
-```
-
-When `ORIGIN_VERIFY_TOKEN` is set on a cloud, every request except `/`, `/healthz` and `/readyz` must carry the header `X-Origin-Verify` with that value, or the API answers `403`. The checks above need no header; to call `/graphql` on a deployed endpoint, add it: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" https://<endpoint>/graphql ...`. Local compose does not set the token. A `POST` needs an `Origin` header with the cloud's `ALLOWED_ORIGIN` value when that is set; `/graphql` also needs the session cookie when the cloud has `SESSION_SECRET`: `curl -H "X-Origin-Verify: $ORIGIN_VERIFY_TOKEN" -H "Origin: https://<frontend>" -H "Cookie: __Host-session=<value>" -H 'content-type: application/json' -d '{"query":"{ __typename }"}' https://<endpoint>/graphql`.
-
-Then create an item on one cloud and read it from another, as in the
-README's local test, and check the API logs for `Primary: <node> (epoch N)`.
-A write through an API in a cloud other than the primary's checks the
-cross-cloud path: `PRIMARY_UNAVAILABLE` there usually means its container
-cannot reach the primary's database (routes, firewall / security group /
-NSG, private DNS). `readyz` returning `503` usually means the API cannot
-reach or log in to its database, or that a migration is missing there (the
-API log names it): check `DB_*` and that `scripts/migrate.sh` and
-`scripts/api-role-setup.sh` have run on that node.
-
-Old write-journal rows are deleted daily by the job the infrastructure
-repository creates (`apiContainerConfig.journalPrune`, build stage 3); there
-is no need to schedule `scripts/journal-prune.sh` on the scripts host. To
-check the runs or prune by hand, see [operations.md](operations.md#write-journal).
-
-## Next steps
-
-- Day-to-day procedures: [operations.md](operations.md)
-- Design: [architecture.md](architecture.md)
+The other `DB_<NODE>_*` settings default to this cloud's values. Set them only
+where a node differs (for example `DB_<NODE>_SSLMODE`).
