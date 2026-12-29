@@ -20,7 +20,7 @@ schema.
      generated migration (compared with `migrations/models.snapshot.json`).
    - `generated/schema.graphql`: the resulting GraphQL schema, for review.
 
-3. Review both files, then test locally (README, "Local testing"):
+3. Review both files, then test locally ([Local development](local-development.md)):
 
    ```bash
    docker compose run --rm tools scripts/migrate.sh
@@ -31,7 +31,7 @@ schema.
 4. Commit the YAML, the migration, the snapshot and the printout together.
    `npm test` fails if a migration or the printout is missing.
 5. On the clouds: `scripts/migrate.sh`, then `scripts/replication-setup.sh`
-   for new tables, then deploy the API ([operations.md](operations.md#schema-changes-migrations)).
+   for new tables, then deploy the API ([Operations](operations.md)).
 
 `npm run generate -- --check` changes nothing and fails when a migration or
 the printout is missing (for CI).
@@ -295,8 +295,9 @@ type Mutation {
 - With `relations`, `bulkWrite` and `queries`: the fields, mutations and
   queries described above.
 - Writes run on the primary and are journaled; see
-  [architecture.md](architecture.md#writes) and the README for
-  `idempotencyKey` and the error codes.
+  [architecture.md](architecture.md#writes), and
+  [Architecture: Reference](architecture.md#reference) for `idempotencyKey`
+  and the error codes.
 
 ## Changes that are generated
 

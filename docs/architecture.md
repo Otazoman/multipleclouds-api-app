@@ -140,6 +140,10 @@ that is cut off from the others cannot confirm anything.
 Each statement sent from an API in another cloud costs one round trip
 between the clouds. Keep mutations to few statements.
 
+Measured on dev (2026-12-29): about 220 writes per second in total over the
+three clouds, with no errors. With 10 parallel requests per cloud the p50 was
+about 0.1 s; with 60 it was 0.6–1 s. More parallel requests only wait longer.
+
 ### Write journal and idempotency keys
 
 Every write transaction inserts one row into `app.write_journal`, in the
@@ -164,19 +168,25 @@ replicated, it moves with the data during a switchover.
 
 ### Switchover
 
-`scripts/switchover.sh` moves the primary (see
-[operations.md](operations.md#switchover)):
+`scripts/switchover.sh` moves the primary (see [Operations](operations.md)):
 
 - **Planned** (the old primary is reachable): the old primary gets the new
   epoch first and stops accepting writes; the script waits until the target
   has flushed everything; then the other nodes get the new epoch. Writes
-  fail for about a second (`PRIMARY_UNAVAILABLE`).
+  fail with `PRIMARY_UNAVAILABLE` while the switchover runs.
 - **Forced** (the old primary is down or cut off from the other databases,
   `--force`): if the old primary is still reachable from the script, it is
   fenced first. On every other reachable node, the subscription from the
   old primary is disabled, so that its unconfirmed writes cannot arrive
   later and overwrite newer data, and the new state is set. The target must be the node that received the most
   from the old primary. The old primary must be reset before it rejoins.
+
+Measured on dev (2026-12-29), forced switchover: the old primary's API
+returned `503` on `/readyz` within a minute of its database being stopped, and
+left the public DNS about 1 min 45 s later. After the switchover, writes worked
+again. Starting the old database brought its API back into DNS in about 1 min.
+When an API stopped on one cloud, it left the DNS after about 1 min 40 s and
+came back about 1 min 20 s after it recovered.
 
 Changes received from another node are not forwarded (`origin = none`). If
 the surviving nodes received different amounts from the old primary, the
@@ -209,8 +219,10 @@ updated by `scripts/replication-setup.sh` whenever they change.
 Each node's slots and subscriptions are checked by a scheduled job
 (`src/replication-check.ts`, through `ops.replication_health()` in schema
 `ops`): it fails on an inactive or lost slot, WAL kept above a limit, or a
-subscription that is disabled or has stopped receiving
-([operations.md](operations.md#replication-check-job)).
+subscription that is disabled or has stopped receiving ([Operations](operations.md)).
+
+Measured on dev (2026-12-29): a change is visible on the other clouds about
+50–120 ms after the write.
 
 ## Authentication
 
@@ -248,7 +260,7 @@ the `ops` tables or to replication statistics.
 ## Configuration
 
 Environment variables, read by `src/config.ts`; see
-[.env.sample](../.env.sample) and the README. Each API needs the connection
+[Environment variables](#environment-variables) and [.env.sample](../.env.sample). Each API needs the connection
 settings of every node (`DB_*` for its own, `DB_<NODE>_*` for the others in
 `PEER_NODES`). On the clouds, the container platform sets them and passwords
 come from each cloud's secret store.
@@ -264,7 +276,7 @@ Each cloud builds the same `Dockerfile` with its own CI/CD:
 | Azure | `azure-pipelines.yml` (Azure Pipelines) | Container Apps |
 
 The build stage first checks the production dependencies for known
-vulnerabilities (`npm audit`; `docs/operations.md`, "Vulnerability check").
+vulnerabilities (`npm audit`).
 It then runs `npm test`, so a failing test (including a missing
 migration or an outdated `generated/schema.graphql`) stops the build before
 any cloud deploys it. The pipelines pass the commit as `APP_VERSION`, which
@@ -276,8 +288,93 @@ the database update was forgotten.
 The pipelines, their triggers and their variables are created by the
 infrastructure repository.
 
-## Planned changes
+## Reference
 
-- **Phase 3 — MySQL.** The database-specific parts (confirmation, switchover,
-  SQL dialect) behind an adapter, after a proof of concept on the three
-  clouds' managed MySQL.
+### Environment variables
+
+The API reads its settings from environment variables (`src/config.ts`); see
+[.env.sample](../.env.sample). In the local environment, `compose.yaml` sets
+them. On the clouds, the container platform sets them and the secrets come
+from each cloud's secret store. The settings of each cloud's container:
+[Getting started](getting-started.md#container-settings).
+
+| Variable           | Description                                         |
+| ------------------ | --------------------------------------------------- |
+| `CLOUD_ID`         | Cloud this instance runs on (`aws`, `google`, `azure`) |
+| `PORT`             | Listening port (default `8080`)                     |
+| `GRAPHIQL_ENABLED` | `true` serves GraphiQL on `/graphql` (local only)   |
+| `ORIGIN_VERIFY_TOKEN` | When set, every request except `GET /`, `/healthz` and `/readyz` must send the header `X-Origin-Verify` with this exact value, otherwise `403`. Empty: no check (default) |
+| `ALLOWED_ORIGIN` | When set (for example `https://app.example.com`), every `POST` must send an `Origin` header with exactly this value, otherwise `403`. Only `http` or `https` origins. Empty: no check (default) |
+| `APP_VERSION`      | Commit of the image, returned by the health endpoints (set by the `Dockerfile`; default `unknown`) |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | This cloud's database |
+| `DB_SSLMODE`       | `disable`, `require` (default) or `verify-full`     |
+| `DB_SSL_CA_FILE`   | CA bundle for `verify-full`                         |
+| `DB_POOL_MAX`      | Connection pool size for this cloud's database (default `4`) |
+| `DB_PEER_POOL_MAX` | Connection pool size for each node in `PEER_NODES`, used for writes (default `3`) |
+| `PEER_NODES`       | The other nodes, comma-separated (e.g. `google,azure`) |
+| `DB_<NODE>_HOST`, `DB_<NODE>_PASSWORD` | Database of each node in `PEER_NODES` (required) |
+| `DB_<NODE>_PORT`, `_NAME`, `_USER`, `_SSLMODE`, `_SSL_CA_FILE` | Optional; default to this cloud's `DB_*` (port `5432`) |
+| `WRITE_ACK_PEERS`  | Other nodes that must confirm a write (default `1`; `0` without peers) |
+| `WRITE_ACK_TIMEOUT_MS` | Wait for the confirmation (default `3000`)      |
+| `PRIMARY_REFRESH_INTERVAL_MS` | How often the primary is looked up (default `5000`) |
+| `JOURNAL_RETENTION_DAYS` | Journal pruning job (`node dist/prune.js`) only: days the write journal keeps a write and its idempotency key (default `30`) |
+| `REPLICATION_MAX_SLOT_WAL_BYTES` | Replication check job (`node dist/replication-check.js`) only: WAL kept for one subscriber before the check fails (default `1073741824`, 1 GiB) |
+| `REPLICATION_MAX_RECEIVE_DELAY_MINUTES` | Replication check job only: minutes without a message from a publisher before the check fails (default `10`) |
+| `SESSION_SECRET`   | Key that signs session cookies: at least 32 bytes, the same in every cloud. Without it the API does not start, unless `GRAPHIQL_ENABLED=true` (sessions are then not checked and `/auth/*` is not served). The job scripts do not need it. Changing it signs everyone out |
+
+### Errors
+
+Besides `BAD_USER_INPUT`, `NOT_FOUND` and `VERSION_CONFLICT`, writes can fail
+with (`extensions.code`):
+
+| Code | Meaning | Client action |
+| --- | --- | --- |
+| `UNAUTHENTICATED` | `/graphql` or `/auth/me`: no valid session, the session expired, or the user is disabled | Log in again |
+| `INVALID_CREDENTIALS` | `/auth/login`: wrong email or password, or a disabled user. The message does not say which | Show the message; do not say which part was wrong |
+| `BAD_USER_INPUT` | `/auth/login`: the body is not JSON with string `email` and `password` (`400`) | Fix the request |
+| `PRIMARY_UNAVAILABLE` | No primary is known, it is unreachable, or it just changed. Nothing was written | Retry after a short wait |
+| `COMMIT_UNCONFIRMED` | The write was sent to the primary, but whether it was committed and copied to another cloud is unknown | Retry with the same `idempotencyKey`, or read to check before retrying |
+| `IDEMPOTENCY_KEY_REUSED` | The `idempotencyKey` was already used for a different write | Use a new key per write |
+| `CONSTRAINT_VIOLATION` | A unique or foreign key constraint rejected the write | Fix the input |
+| `TOO_MANY_ROWS` | A bulk write matched more rows than its `maxRows`; nothing was written | Narrow `where` |
+| `QUERY_TIMEOUT` | A named query ran longer than its `timeoutMs` | Narrow the parameters |
+
+The login attempt limit (`LOCKED`, HTTP `429`) is described in
+[Books app sample](books-app.md#68-login-attempts).
+
+### Idempotency keys
+
+Every mutation takes an optional `idempotencyKey` (1–200 characters, e.g. a
+UUID generated by the client for each write). A retry with the same key and
+the same arguments returns the first result instead of writing again, even
+through another cloud's API and after a switchover. This makes retries
+after `COMMIT_UNCONFIRMED`, `PRIMARY_UNAVAILABLE` or a timeout safe:
+
+```graphql
+mutation {
+  createItem(input: {name: "hello"}, idempotencyKey: "7f9c…") { id }
+}
+```
+
+Keys are kept as long as the write journal keeps the write
+(the daily pruning job, 30 days by default; `scripts/journal-prune.sh` by
+hand).
+
+### Endpoints
+
+| Path       | Description                                  |
+| ---------- | -------------------------------------------- |
+| `/`, `/healthz` | Liveness (no database access)           |
+| `/readyz`  | Readiness: this cloud's database answers and has every migration in the image (`503` until `scripts/migrate.sh` has run there); the primary is not checked |
+| `/graphql` | GraphQL API (with `SESSION_SECRET`: `POST` only, and a session is needed) |
+| `/auth/login` | `POST` JSON `{email, password}`: `200` with `user` and the session cookie, or `401` `INVALID_CREDENTIALS` |
+| `/auth/logout` | `POST`: `204`, clears the cookie |
+| `/auth/me` | `GET`: `200` with `user` for a valid session, or `401` `UNAUTHENTICATED` |
+
+Every path also works with a `/api` prefix: `/api/graphql` is `/graphql`, `/api/healthz` is `/healthz`, and `/api` is `/`. The frontends use this prefix. When `ORIGIN_VERIFY_TOKEN` is set, every path except `/`, `/healthz` and `/readyz` (with or without `/api`) needs the header `X-Origin-Verify: <token>`; otherwise the API answers `403`.
+
+With `SESSION_SECRET`, every other path needs a session too (`401` without one, `404` with one). Other methods on `/graphql` get `405`. `/graphql` and login accept only `application/json` (`415` otherwise). The body is limited to 100 KB for `/graphql` and 4 KB for login (`413` above that). With `ALLOWED_ORIGIN` set, every `POST` needs that `Origin` (`403` otherwise). Login is locked for an email after 5 failed attempts (`LOCKED`, `429`, with `Retry-After`). See [Books app sample](books-app.md#6-users-and-login).
+
+Every health endpoint returns `{"status", "cloud", "version"}`; `version`
+is the commit the image was built from, to check that every cloud runs the
+same release.

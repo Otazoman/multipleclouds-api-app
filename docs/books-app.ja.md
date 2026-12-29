@@ -2,16 +2,6 @@
 
 [English](books-app.md)
 
-> **状態: このページの内容は、このリポジトリではすべて実装済みです。クラウドの設定（10 節）とクラウドでの確認はまだです。** このページはサンプルの仕様です。
-> 本文は現在形で書いています。部分を実装したら、下の表の状態を変えてください。
-
-| 部分 | 状態 |
-| --- | --- |
-| books の表と API | 実装済み |
-| 利用者とログイン | 実装済み |
-| 保護の強化 | 実装済み |
-| イメージのビルドでの依存の検査 | 実装済み |
-
 ## 1. 目的と範囲
 
 書籍管理アプリは小さなサンプルです。3 つのクラウドすべてで作成・読み取り・更新・削除を試せます。
@@ -394,15 +384,14 @@ scripts/user-set.sh enable user@example.com
   すべてのトランザクションで primary を確かめます。
 - 平文のパスワードは、どのデータベースにも、書き込みジャーナルにも、ログにも入りません。
 - メールアドレスは小文字で保存します。
-- コマンドは、[運用](operations.ja.md)に書かれたスクリプト用ホストから実行します。ローカル環境は、
-  README の [ローカルテスト](../README.ja.md#ローカルテスト3-ノード)の節を見てください。
+- コマンドは、[運用](operations.ja.md#利用者を管理する)に書かれたスクリプト用ホストから実行します。ローカル環境は、[ローカル開発](local-development.ja.md#ログインを試す)を見てください。
 
 ### 6.4 パスワード
 
 - パスワードは `node:crypto` の scrypt で保存します。新しい依存は要りません。保存する値には、
   パラメータ、ランダムな 16 バイトのソルト、32 バイトの鍵が入ります：
   `scrypt$N=16384$r=8$p=5$<salt>$<key>`。ソルトと鍵は base64url の文字列です。N=16384、r=8、p=5 は
-  OWASP が示す scrypt の最小値です（ハッシュ 1 件あたり約 16 MB のメモリ）。実装のときに計測しました。開発用のマシンでは、ハッシュ 1 件に約 0.2 秒かかります。
+  OWASP が最小値として示す scrypt の設定の 1 つです（ハッシュ 1 件あたり約 16 MB のメモリ）。
   保存するパラメータは後から上げられます。検証は、保存された値からパラメータを読みます（上限の範囲内）。
 - パスワードは、ハッシュと比較の前に NFKC で正規化します。
 - パスワードは 12 から 128 文字です（文字数はコードポイントで数えます）。上限は、scrypt の計算量を抑えるためのものです。
@@ -515,7 +504,7 @@ Cookie: __Host-session=<signed value>
   行為者は、セッションの利用者 id です。
 - ジャーナルの行には、操作、引数（借り手と返却日を含む）、結果、行為者、冪等キーが入ります。
 - API は、本のフィールドに行為者を返しません。行為者は、データベースにアクセスできる人だけが
-  ジャーナルで見られます（[運用](operations.ja.md#変更履歴ジャーナル)）。
+  ジャーナルで見られます（[運用](operations.ja.md)）。
 - ほかの利用者がすでに使ったキーは `IDEMPOTENCY_KEY_REUSED` を返します。ある利用者が、
   別の利用者の書き込みの結果を受け取ることはありません。
 
@@ -574,59 +563,11 @@ Cookie: __Host-session=<signed value>
 | `SESSION_SECRET` | セッションの Cookie に署名する鍵。32 バイト以上。どのクラウドでも同じ値 | なし。`GRAPHIQL_ENABLED=true` のとき以外、未設定ではサーバーが起動しない（6.9 節） |
 | `ALLOWED_ORIGIN` | `POST` で許す唯一のオリジン。例：`https://app.example.com`。`http` か `https` のオリジンだけで、パスや末尾の `/` は付けません | 未設定：Origin の確認なし |
 
-- どちらも起動時に `src/config.ts` で読みます。`SESSION_SECRET` と `ALLOWED_ORIGIN` は `.env.sample` と README に載せてあります。`SESSION_SECRET` があって `ALLOWED_ORIGIN` がないときは、起動時に警告します。
+- どちらも起動時に `src/config.ts` で読みます。`SESSION_SECRET` と `ALLOWED_ORIGIN` は `.env.sample` と[リファレンス](architecture.ja.md#環境変数)に載せてあります。`SESSION_SECRET` があって `ALLOWED_ORIGIN` がないときは、起動時に警告します。
 - 基盤の設定で、2 つの値を各クラウドの API に渡す必要があります。クラウドの設定は、このリポジトリにはありません。
 
 ## 11. ローカルでの設定
 
-実装したあとは、いつもの手順が使えます。コマンドは README の
-[ローカルテスト](../README.ja.md#ローカルテスト3-ノード)と[運用](operations.ja.md)にあります。
-このページでは手順だけを挙げ、繰り返しません。
-
-1. `npm run generate` で、書籍のモデルとスキーマを生成する。
-2. `scripts/migrate.sh` で、新しいマイグレーションをローカルの各ノードに適用する。
-3. `scripts/replication-setup.sh` で、新しい表を複製に加える。
-4. `scripts/api-role-setup.sh` を、権限の変更の後に実行する（6.1 節）。
-5. ローカルの API をセッションの鍵つきで起動する：`LOCAL_SESSION_SECRET=$(openssl rand -hex 32) docker compose up -d`。`compose.yaml` がこの値を `SESSION_SECRET` として渡します。鍵がないと、ローカルの API はログインなしで動きます（10 節）。
-6. 利用者を作る（6.3 節）：
-
-   ```bash
-   printf '%s\n' 'local-example-password' | npm run -s hash-password \
-     | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
-   ```
-
-7. `POST /auth/login` でログインし、5 節の本の操作を行う。Cookie は `Cookie` ヘッダーで送り返します（README にコマンドがあります）。
-
-## 12. ファイルと実装の順番
-
-| パス | 変更 | 内容 |
-| --- | --- | --- |
-| `models/book.yaml` | 新規 | 書籍のモデル（3.2 節） |
-| `migrations/0006_create_table_books.sql` | 新規（生成） | 表 `app.books` |
-| `migrations/0007_create_users.sql` | 新規（手書き） | 表 `app.users`（6.1 節） |
-| `migrations/0008_write_journal_actor.sql` | 新規（手書き） | `app.write_journal` の列 `actor` |
-| `migrations/models.snapshot.json`、`generated/schema.graphql` | 変更（生成） | 書籍 |
-| `src/data/service.ts` | 変更 | 存在しない日付（2027-02-30 など）を `BAD_USER_INPUT` で拒否する |
-| `src/auth/`（`password.ts`、`session.ts`、`users.ts`、`login.ts`、`limiter.ts`） | 新規 | パスワード、Cookie、利用者、ログイン、試行回数の制限 |
-| `src/body.ts` | 新規 | サイズの上限付きで本文を読む（ログインと `/graphql`） |
-| `src/query-limits.ts` | 新規 | 深さ、別名、問い合わせの長さの制限 |
-| `src/server.ts` | 変更 | `/auth/*`、セッションの確認、GraphQL の設定 |
-| `src/config.ts`、`.env.sample`、`compose.yaml` | 変更 | `SESSION_SECRET`、`ALLOWED_ORIGIN` |
-| `src/cluster.ts` | 変更 | 書き込みのメタ情報とジャーナルの `actor`。冪等キーの比べ方 |
-| `src/models/load.ts` | 変更 | 名前 `users` を予約する |
-| `src/hash-password.ts`、`package.json` | 新規、変更 | `npm run -s hash-password` |
-| `scripts/user-set.sh` | 新規 | 利用者の追加・変更・無効化・有効化（primary だけ） |
-| `scripts/api-role-setup.sh` | 変更 | `app.users` への権限 |
-| `__tests__/` | 新規、変更 | パスワード、Cookie、試行回数の制限、冪等キー、書籍の規則 |
-| `docs/books-app.md`、`docs/books-app.ja.md` | 変更 | 各部分の状態 |
-| `docs/models.md`、`docs/architecture.md`、`docs/operations.md`（と `.ja`） | 変更 | モデルの外にある利用者、認証と行為者、利用者の管理、鍵の変更、試行回数の制限 |
-| `README.md`、`README.ja.md` | 変更 | 変数、エンドポイント、エラーコード |
-| `AGENTS.md` | 変更 | データベースの規則の `user-set.sh` の例外、構成 |
-
-実装の順番：
-
-1. 書籍：モデル、生成、テスト、ローカルの各ノードでの作成・読み取り・更新・削除（貸し出しを含む）。
-2. 利用者とログイン：利用者の表、パスワード、セッション、行為者、`/graphql` のセッションの確認、`user-set.sh`。
-3. 保護：Origin の確認、内容の型、イントロスペクション、深さ、別名、問い合わせの長さ、本文の大きさ、ログインの試行回数。
-4. 基盤：`SESSION_SECRET` と `ALLOWED_ORIGIN` を各クラウドに渡す（このリポジトリの外）。鍵がないとサーバーが起動しないので、手順 2 をクラウドにリリースする前に行う。
-5. 3 つのクラウドの開発環境での確認：無効な利用者の複製の遅れ、フロントエンドの入口を通したログイン、ブラウザが Cookie を送るか。
+[ローカル開発](local-development.ja.md) の手順に従ってください。このサンプルでログインを試すには、
+セッションの鍵と利用者が必要です。[ログインを試す](local-development.ja.md#ログインを試す) を見てください。
+セッションの鍵がなければ、ローカルの API はログインなしで動きます（10 節）。

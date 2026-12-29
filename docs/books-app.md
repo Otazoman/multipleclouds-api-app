@@ -2,17 +2,6 @@
 
 [日本語](books-app.ja.md)
 
-> **Status: Everything on this page is implemented in this repository. The cloud settings (section 10) and the check on the clouds are not.**
-> This page is the specification of the sample. Sections are written in the present tense.
-> When a part is implemented, change its state below.
-
-| Part | State |
-| --- | --- |
-| Books table and API | implemented |
-| Users and login | implemented |
-| Hardening | implemented |
-| Dependency audit in the image build | implemented |
-
 ## 1. Purpose and scope
 
 The books app is a small sample. It lets you try create, read, update and
@@ -418,17 +407,16 @@ scripts/user-set.sh enable user@example.com
 - A plain password never reaches a database, the write journal or a log.
 - Emails are stored in lower case.
 - Run the commands from the scripts host, as described in
-  [operations](operations.md). For the local environment, see the README
-  section [Local testing](../README.md#local-testing-three-nodes).
+  [Operations](operations.md#manage-users). For the local environment, see
+  [Local development](local-development.md#turn-on-login).
 
 ### 6.4 Passwords
 
 - Passwords are stored with scrypt from `node:crypto`. No new dependency is
   needed. The stored value holds the parameters, a random 16-byte salt and a
   32-byte key: `scrypt$N=16384$r=8$p=5$<salt>$<key>`, both binary values in
-  base64url. N=16384, r=8 and p=5 are the OWASP minimum for scrypt (about
-  16 MB of memory per hash). Measured when implemented: one hash takes about
-  0.2 seconds on the development machine. The stored parameters may be
+  base64url. N=16384, r=8 and p=5 are one of the scrypt settings that OWASP
+  lists as a minimum (about 16 MB of memory per hash). The stored parameters may be
   raised later; the verification reads them from each stored value, within
   upper bounds.
 - Passwords are normalized with NFKC before hashing and checking.
@@ -560,7 +548,7 @@ Logout returns `204 No Content` and sends a cookie with `Max-Age=0`.
   and the due date), the result, the actor and the idempotency key.
 - The API does not return the actor in the book fields. Only someone with
   database access sees it, in the journal
-  ([operations](operations.md#write-journal)).
+  ([Operations](operations.md)).
 - A key that another user already used returns `IDEMPOTENCY_KEY_REUSED`. One
   user never receives the result of another user's write.
 
@@ -624,60 +612,12 @@ Responses without a code:
 | `ALLOWED_ORIGIN` | The one origin allowed for `POST` requests, for example `https://app.example.com`. An `http` or `https` origin only: no path, no trailing slash | Not set: no Origin check |
 
 - Both are read at startup, in `src/config.ts`. `SESSION_SECRET` is listed in
-  `.env.sample` and the README. The server warns at startup when `SESSION_SECRET` is set and `ALLOWED_ORIGIN` is not.
+  `.env.sample` and [Architecture: Reference](architecture.md#environment-variables). The server warns at startup when `SESSION_SECRET` is set and `ALLOWED_ORIGIN` is not.
 - The infrastructure must pass both values to each cloud's API. The cloud
   settings are not in this repository.
 
 ## 11. Setting it up locally
 
-After implementation, the usual steps apply. The commands are in the README
-([Local testing](../README.md#local-testing-three-nodes)) and in
-[operations](operations.md). This section lists the steps and does not repeat them.
-
-1. Generate the books model and the schema with `npm run generate`.
-2. Apply the new migrations to the local nodes with `scripts/migrate.sh`.
-3. Add the new tables to replication with `scripts/replication-setup.sh`.
-4. Run `scripts/api-role-setup.sh` after its grants change (section 6.1).
-5. Start the APIs with a session key: `LOCAL_SESSION_SECRET=$(openssl rand -hex 32) docker compose up -d`. `compose.yaml` passes it as `SESSION_SECRET`. Without it, the local APIs run without login (GraphiQL, section 10).
-6. Create a user (section 6.3):
-
-   ```bash
-   printf '%s\n' 'local-example-password' | npm run -s hash-password \
-     | docker compose run --rm -T tools scripts/user-set.sh add user@example.com "Example User"
-   ```
-
-7. Log in with `POST /auth/login`, then run the book operations from section 5. Send the cookie back in a `Cookie` header (the README shows the commands).
-
-## 12. Files and order
-
-| Path | Change | Content |
-| --- | --- | --- |
-| `models/book.yaml` | new | The books model (section 3.2) |
-| `migrations/0006_create_table_books.sql` | new (generated) | Table `app.books` |
-| `migrations/0007_create_users.sql` | new (hand-written) | Table `app.users` (section 6.1) |
-| `migrations/0008_write_journal_actor.sql` | new (hand-written) | Column `actor` in `app.write_journal` |
-| `migrations/models.snapshot.json`, `generated/schema.graphql` | changed (generated) | Books |
-| `src/data/service.ts` | changed | Impossible dates (such as 2027-02-30) are refused with `BAD_USER_INPUT` |
-| `src/auth/` (`password.ts`, `session.ts`, `users.ts`, `login.ts`, `limiter.ts`) | new | Passwords, cookies, users, login, attempt limit |
-| `src/body.ts` | new | Reads a request body with a size limit (login and `/graphql`) |
-| `src/query-limits.ts` | new | Limits on depth, aliases and query length |
-| `src/server.ts` | changed | `/auth/*`, session check, GraphQL options |
-| `src/config.ts`, `.env.sample`, `compose.yaml` | changed | `SESSION_SECRET`, `ALLOWED_ORIGIN` |
-| `src/cluster.ts` | changed | `actor` in the write meta and journal; idempotency comparison |
-| `src/models/load.ts` | changed | Reserve the name `users` |
-| `src/hash-password.ts`, `package.json` | new, changed | `npm run -s hash-password` |
-| `scripts/user-set.sh` | new | Add, change, disable and enable users (primary only) |
-| `scripts/api-role-setup.sh` | changed | Grants on `app.users` |
-| `__tests__/` | new, changed | Passwords, cookies, attempt limit, idempotency, book rules |
-| `docs/books-app.md`, `docs/books-app.ja.md` | changed | State of each part |
-| `docs/models.md`, `docs/architecture.md`, `docs/operations.md` (and `.ja`) | changed | Users outside the models; authentication and actor; user administration, key changes, attempt limit |
-| `README.md`, `README.ja.md` | changed | Variables, endpoints, error codes |
-| `AGENTS.md` | changed | The `user-set.sh` exception to the database rules; structure |
-
-Order of implementation:
-
-1. Books: the model, generation, tests, and create, read, update and delete on the local nodes, including lending.
-2. Users and login: the users table, passwords, sessions, the actor, the session check on `/graphql`, and `user-set.sh`.
-3. Protection: Origin check, content type, introspection, depth, aliases, query length, body size, login attempts.
-4. Infrastructure: pass `SESSION_SECRET` and `ALLOWED_ORIGIN` to the clouds (outside this repository). Do this before step 2 is released to a cloud, because the server does not start without the key.
-5. Dev check on the three clouds: replication delay for a disabled user, login through the frontend entry, cookies sent by the browser.
+Follow [Local development](local-development.md). This sample needs a session
+key and a user to try login: see [Turn on login](local-development.md#turn-on-login).
+Without the session key, the local APIs run without login (section 10).

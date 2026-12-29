@@ -19,7 +19,7 @@ GraphQL スキーマの出力を書き出します。
      （`migrations/models.snapshot.json` と比較）
    - `generated/schema.graphql`：結果の GraphQL スキーマ（レビュー用）
 
-3. 両方のファイルを確認し、ローカルでテストします（README の「ローカルテスト」）：
+3. 両方のファイルを確認し、ローカルでテストします（[ローカル開発](local-development.ja.md)）：
 
    ```bash
    docker compose run --rm tools scripts/migrate.sh
@@ -30,7 +30,7 @@ GraphQL スキーマの出力を書き出します。
 4. YAML、マイグレーション、スナップショット、スキーマの出力をまとめてコミットします。
    マイグレーションか出力が足りないと `npm test` が失敗します。
 5. クラウドでは `scripts/migrate.sh`、新しいテーブルがあれば `scripts/replication-setup.sh`、
-   その後で API をデプロイします（[operations.ja.md](operations.ja.md#スキーマ変更マイグレーション)）。
+   その後で API をデプロイします（[運用](operations.ja.md)）。
 
 `npm run generate -- --check` は何も変更せず、マイグレーションか出力が足りなければ失敗します（CI 用）。
 
@@ -280,7 +280,7 @@ type Mutation {
   （必須フィールドの `null` は「変更なし」）。
 - `relations`、`bulkWrite`、`queries` があれば、上で説明したフィールド・mutation・クエリ。
 - 書き込みはプライマリで実行され、変更履歴に記録されます。`idempotencyKey` とエラーコードは
-  [architecture.ja.md](architecture.ja.md#書き込み) と README を参照してください。
+  [architecture.ja.md](architecture.ja.md#リファレンス) を参照してください。
 
 ## 生成される変更
 
